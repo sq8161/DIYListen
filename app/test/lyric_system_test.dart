@@ -55,7 +55,7 @@ void checkSettings() {
   );
   old.dispose();
   final library = LibraryStore(root.path);
-  expect(library.db.userVersion, 4);
+  expect(library.db.userVersion, 5);
   final store = LyricStore(library.db);
   final settings = store.read();
   expect(settings.enabled, isFalse);

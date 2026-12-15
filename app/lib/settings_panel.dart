@@ -54,7 +54,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
       builder: (context) => AlertDialog(
         title: const Text('恢复此数据库备份？'),
         content: Text(
-          '${path.basename(file.path)}\n\n播放将暂停。当前项目的评分、绑定、智能库、统计和设置将被替换。程序会先自动备份当前数据库，再重新载入曲库。音乐、歌词和封面文件保持原样。',
+          '${path.basename(file.path)}\n\n播放将暂停。当前项目的评分、绑定、歌单、收藏、智能库、统计和设置将被替换。旧版快照不含歌单、收藏和分时记录。程序会先自动备份当前数据库，再重新载入曲库。音乐、歌词和封面文件保持原样。',
         ),
         actions: [
           TextButton(
@@ -310,7 +310,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         ],
       ),
       const SizedBox(height: 12),
-      const Text('包含媒体索引、歌曲属性、绑定、评分、播放记录和设置。音乐、歌词、封面文件需单独保存。'),
+      const Text('包含媒体索引、歌曲属性、绑定、评分、歌单、收藏、播放记录和设置。音乐、歌词、封面文件需单独保存。'),
       const SizedBox(height: 8),
       const SelectableText('项目目录下的.diylisten-backups/database'),
       if (message.isNotEmpty)
@@ -368,7 +368,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                         ),
                       ),
-                      const Text('DIYListen  v0.7.0'),
+                      const Text('DIYListen  v0.8.0'),
                       const SizedBox(width: 14),
                       IconButton(
                         tooltip: '关闭设置',

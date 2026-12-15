@@ -12,6 +12,8 @@ import 'audio_engine.dart';
 import 'package:path/path.dart' as path;
 
 import 'catalog.dart';
+import 'collections.dart';
+import 'listening.dart';
 import 'table_settings.dart';
 import 'tag_write.dart';
 import 'lyrics.dart';
@@ -51,7 +53,60 @@ class LibraryModel extends ChangeNotifier {
   late final LibraryMonitor monitor;
   LibraryStore? store;
   List<SmartLibrary> custom = [];
-  int? selectedRule;
+  int? selectedRule, playlistId;
+  CollectionView view = CollectionView.library;
+  Collections? collections;
+  final hours = HourlyChanges();
+  // 歌单按稳定编号定位，重命名不影响选择或布局。
+  SongList? get playlist => collections?.lists[playlistId];
+  // 隐藏只影响常规浏览，个人歌单仍能播放其指定的具体文件。
+  bool folded(Track track) => collections?.hidden(track, tracksById) ?? false;
+  // 根据当前可见文件计算侧栏数量，避免离线成员计入可播放曲目。
+  List<Track> get libraryTracks =>
+      tracksById.values.where((song) => !folded(song)).toList();
+  // 把收藏与歌单事务的失败显示在主窗口，成功后同步所有使用同一模型的视图。
+  bool changeCollection(void Function(Collections) action) {
+    final saved = collections;
+    if (saved == null || closed || restoring) return false;
+    try {
+      action(saved);
+      if (view == CollectionView.playlist && playlist == null) {
+        choose('');
+      } else {
+        notifyListeners();
+      }
+      return true;
+    } catch (error) {
+      showError('曲库整理失败：$error');
+      return false;
+    }
+  }
+
+  // 将重名校验异常交给输入弹窗，让用户保留当前输入重新编辑。
+  int savePlaylistName(String name, {int? id}) {
+    final target = collections!.saveName(name, id: id);
+    notifyListeners();
+    return target;
+  }
+
+  // 收藏不改写歌曲元数据，取消喜欢也保留原来的星级。
+  void toggleFavorite(int id) {
+    changeCollection(
+      (saved) => saved.like([id], !saved.favorites.containsKey(id)),
+    );
+  }
+
+  // 只有在完整歌单的自定义顺序下才能把行号映射回持久化顺序。
+  bool get canReorder =>
+      playlist != null && query.isEmpty && !table.grouped && sort == '默认顺序';
+  // 恢复视图的时间顺序或歌单顺序，保留用户自定义列。
+  void restoreOrder() {
+    table.grouped = false;
+    sort = '默认顺序';
+    descending = false;
+    saveView();
+  }
+
   ScanResult? lastScan;
   String query = '', filter = '', notice = '';
   bool closed = false, writing = false, dark = true;
@@ -60,8 +115,13 @@ class LibraryModel extends ChangeNotifier {
   bool waitingForWrite = false;
   TableSettings table = TableSettings();
   // 自定义库以稳定主键区分，重命名不丢失原有视图。
-  String get scope =>
-      selectedRule == null ? 'view:$filter' : 'rule:$selectedRule';
+  String get scope => view == CollectionView.playlist
+      ? 'playlist:$playlistId'
+      : view != CollectionView.library
+      ? 'collection:${view.name}'
+      : selectedRule == null
+      ? 'view:$filter'
+      : 'rule:$selectedRule';
   // 排序字段始终来自正在浏览的媒体库。
   String get sort => table.sort;
   // 保留现有外部排序接口，实际值由当前视图持有。
@@ -201,6 +261,7 @@ class LibraryModel extends ChangeNotifier {
     if (closed) return;
     if (store == null) {
       store = LibraryStore(root);
+      collections = Collections(store!.db);
       table = TableSettings.load(store!.db, scope);
       dark =
           store!.db
@@ -310,9 +371,19 @@ class LibraryModel extends ChangeNotifier {
   }
 
   // 自定义库与内置分类分开标识，允许同名歌手或同名专辑。
-  String get heading => selected?.name ?? (filter.isEmpty ? '全部歌曲' : filter);
+  String get heading =>
+      playlist?.name ??
+      selected?.name ??
+      (filter.isEmpty ? view.title : filter);
   // 修改筛选不影响起播时捕获的队列。
-  void choose(String name, {int? rule}) {
+  void choose(
+    String name, {
+    int? rule,
+    CollectionView section = CollectionView.library,
+    int? list,
+  }) {
+    view = section;
+    playlistId = list;
     filter = name;
     selectedRule = rule;
     query = '';
@@ -384,7 +455,17 @@ class LibraryModel extends ChangeNotifier {
   List<Track> get visible {
     final result = <Track>[];
     final rule = selected;
-    for (final track in catalog?.tracks ?? <Track>[]) {
+    final source = view == CollectionView.playlist
+        ? (playlist?.ids ?? <int>[]).map(find).whereType<Track>()
+        : tracksById.values;
+    for (final track in source) {
+      if (view == CollectionView.library && folded(track)) continue;
+      if (view == CollectionView.favorites &&
+          collections?.favorites.containsKey(track.id) != true)
+        continue;
+      if (view == CollectionView.recent &&
+          (stats[track.id]?.lastPlayed ?? 0) == 0)
+        continue;
       if (rule != null && !rule.matches(track)) continue;
       if (filter.isNotEmpty &&
           filter != '专辑 · ${track.album}' &&
@@ -396,6 +477,20 @@ class LibraryModel extends ChangeNotifier {
           ).contains(keyOf(query)))
         continue;
       result.add(track);
+    }
+    if (sort == '默认顺序' && !table.grouped) {
+      // 曲库编号按首次插入递增；文件改名仍保留同一编号，不把修改时间误作加入时间。
+      if (view == CollectionView.playlist) return result;
+      // 相同时间戳按稳定编号打破平局，避免批量操作后列表闪动。
+      int rank(Track song) => switch (view) {
+        CollectionView.recent => stats[song.id]?.lastPlayed ?? 0,
+        CollectionView.favorites => collections!.favorites[song.id] ?? 0,
+        _ => song.id,
+      };
+      return result..sort((a, b) {
+        final order = rank(b).compareTo(rank(a));
+        return order != 0 ? order : b.id.compareTo(a.id);
+      });
     }
     return result..sort(compare);
   }
@@ -427,7 +522,9 @@ class LibraryModel extends ChangeNotifier {
       rate: player.state.rate,
     );
     if (result.elapsed == 0) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final end = DateTime.now();
+    hours.record(id, end, result.elapsed, result.increment);
+    final now = end.millisecondsSinceEpoch;
     for (final totals in [stats, pending]) {
       final item = totals.putIfAbsent(id, TrackStats.new);
       item.elapsedMs += result.elapsed;
@@ -468,7 +565,16 @@ class LibraryModel extends ChangeNotifier {
   void flush() {
     if (!dirty || closed || restoring || playback == null) return;
     try {
-      playback!.checkpoint(queue, current?.id, round, volume, muted, pending);
+      playback!.checkpoint(
+        queue,
+        current?.id,
+        round,
+        volume,
+        muted,
+        pending,
+        hours,
+      );
+      hours.entries.clear();
       pending.clear();
       dirty = false;
     } catch (error) {

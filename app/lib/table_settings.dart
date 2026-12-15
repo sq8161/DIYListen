@@ -66,6 +66,9 @@ class TableSettings {
   // 新增列不影响历史配置，忽略未知列名和越界尺寸。
   static TableSettings load(Database db, String scope) {
     final result = TableSettings();
+    final personal =
+        scope.startsWith('playlist:') || scope.startsWith('collection:');
+    if (personal) result.sort = '默认顺序';
     final row = db.select(
       'SELECT preferences FROM view_settings WHERE scope=?',
       [scope],

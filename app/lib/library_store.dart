@@ -7,6 +7,7 @@ import 'package:path/path.dart' as path;
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'catalog.dart';
+import 'collections.dart';
 import 'playback_store.dart';
 import 'lyric_settings.dart';
 import 'table_settings.dart';
@@ -31,11 +32,12 @@ class LibraryStore {
       db.execute('PRAGMA busy_timeout=5000');
       db.execute('PRAGMA foreign_keys=ON');
       final version = db.userVersion;
-      if (version > 4) throw StateError('当前媒体库需要更高版本的DIYListen');
+      if (version > 5) throw StateError('当前媒体库需要更高版本的DIYListen');
       if (version == 0) store.createSchema(root);
       if (db.userVersion == 1) PlaybackStore.migrate(db);
       if (db.userVersion == 2) LyricStore.migrate(db);
       if (db.userVersion == 3) migrateManagement(db);
+      if (db.userVersion == 4) migrateCollections(db);
       return store;
     } catch (_) {
       db.dispose();

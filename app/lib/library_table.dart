@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'catalog.dart';
+import 'collections.dart';
+import 'collection_panel.dart';
 import 'library_model.dart';
 import 'playback_bar.dart';
 import 'table_settings.dart';
@@ -65,6 +67,32 @@ class _LibraryTableState extends State<LibraryTable> {
       PopupMenuItem(value: 'batch', child: Text('批量编辑（${selected.length}首）')),
     const PopupMenuDivider(),
     PopupMenuItem(
+      value: 'like',
+      child: Text(
+        model.collections?.favorites.containsKey(song.id) == true
+            ? '取消喜欢'
+            : '我喜欢',
+      ),
+    ),
+    PopupMenuItem(
+      value: 'list',
+      child: Text(
+        selected.contains(song.id) && selected.length > 1
+            ? '添加选中的${selected.length}首到歌单'
+            : '添加到歌单',
+      ),
+    ),
+    if (model.playlist != null)
+      PopupMenuItem(
+        value: 'remove',
+        child: Text(
+          selected.contains(song.id) && selected.length > 1
+              ? '从歌单移除选中的${selected.length}首'
+              : '从歌单移除',
+        ),
+      ),
+    const PopupMenuDivider(),
+    PopupMenuItem(
       value: 'next',
       enabled: song.id != model.current?.id,
       child: const Text('下一首播放'),
@@ -78,6 +106,33 @@ class _LibraryTableState extends State<LibraryTable> {
 
   // 选择操作后重新验证可见曲目，已移走的歌曲不会进入编辑列表。
   void act(String action, Track song) {
+    if (action == 'like') {
+      model.toggleFavorite(song.id);
+      return;
+    }
+    if (action == 'list' || action == 'remove') {
+      final ids = selected.contains(song.id)
+          ? model.visible
+                .where((track) => selected.contains(track.id))
+                .map(LibraryModel.idOf)
+                .toList()
+          : [song.id];
+      if (action == 'list') {
+        addToPlaylist(context, model, ids);
+      } else {
+        final list = model.playlist;
+        if (list != null) {
+          final removed = ids.toSet();
+          model.changeCollection(
+            (saved) => saved.replace(
+              list.id,
+              list.ids.where((id) => !removed.contains(id)),
+            ),
+          );
+        }
+      }
+      return;
+    }
     if (action == 'edit') {
       editTracks(context, model, [song]);
       return;
@@ -239,10 +294,11 @@ class _LibraryTableState extends State<LibraryTable> {
     onSelected: (name) {
       if (name == 'reset') {
         model.table = TableSettings();
+        if (model.view != CollectionView.library) table.sort = '默认顺序';
       } else if (!table.columns.remove(name)) {
         table.columns.add(name);
       }
-      if (!table.columns.contains(table.sort)) {
+      if (table.sort != '默认顺序' && !table.columns.contains(table.sort)) {
         table.sort = '歌名';
         table.descending = false;
       }
@@ -271,6 +327,7 @@ class _LibraryTableState extends State<LibraryTable> {
   // 固定行高支持快速定位，分组头只负责展示，不作为播放或多选对象。
   Widget grid(List<Track> tracks) {
     final accent = Theme.of(context).colorScheme.primary;
+    final movable = model.canReorder;
     final groupAt = <int>{};
     if (table.grouped) {
       for (int i = 0; i < tracks.length; i++) {
@@ -280,16 +337,23 @@ class _LibraryTableState extends State<LibraryTable> {
     return LayoutBuilder(
       builder: (context, bounds) {
         final widths = {for (final col in table.columns) col: table.width(col)};
-        final total =
-            120.0 + widths.values.fold<double>(0.0, (sum, w) => sum + w);
-        if (total < bounds.maxWidth && !table.widths.containsKey('歌名'))
-          widths['歌名'] = widths['歌名']! + bounds.maxWidth - total;
+        final controls = movable ? 150.0 : 120.0;
+        // 新增歌单手柄占用的空间优先从默认歌名列借用，避免把行末菜单挤到视口外。
+        // 用户手动指定过列宽时仍使用原值，窄窗口通过横向滚动访问剩余字段。
+        if (!table.widths.containsKey('歌名')) {
+          final others = widths.entries
+              .where((item) => item.key != '歌名')
+              .fold<double>(controls, (sum, item) => sum + item.value);
+          widths['歌名'] = math.max(120.0, bounds.maxWidth - others);
+        }
+        final total = widths.values.fold<double>(controls, (sum, w) => sum + w);
         // 每行按列头的实际宽度对齐，鼠标双击起播，单击只选择。
         Widget row(BuildContext context, int index) {
           final song = tracks[index];
           final active = song.id == model.current?.id,
               checked = selected.contains(song.id);
           return Column(
+            key: ValueKey(song.id),
             children: [
               if (groupAt.contains(index))
                 SizedBox(
@@ -330,6 +394,18 @@ class _LibraryTableState extends State<LibraryTable> {
                   ),
                   child: Row(
                     children: [
+                      if (movable)
+                        ReorderableDragStartListener(
+                          index: index,
+                          child: const MouseRegion(
+                            cursor: SystemMouseCursors.grab,
+                            child: SizedBox(
+                              width: 30,
+                              height: 50,
+                              child: Icon(Icons.drag_indicator, size: 18),
+                            ),
+                          ),
+                        ),
                       SizedBox(
                         width: 36,
                         child: Checkbox(
@@ -409,6 +485,7 @@ class _LibraryTableState extends State<LibraryTable> {
                 children: [
                   Row(
                     children: [
+                      if (movable) const SizedBox(width: 30),
                       SizedBox(
                         width: 36,
                         child: Checkbox(
@@ -435,8 +512,34 @@ class _LibraryTableState extends State<LibraryTable> {
                     child: tracks.isEmpty
                         ? Center(
                             child: Text(
-                              model.catalog == null ? '正在读取项目…' : '没有匹配的歌曲',
+                              model.catalog == null
+                                  ? '正在读取项目…'
+                                  : model.playlist != null &&
+                                        model.query.isEmpty
+                                  ? '右键曲库中的歌曲，选择“添加到歌单”'
+                                  : '没有匹配的歌曲',
                             ),
+                          )
+                        : movable
+                        ? ReorderableListView.builder(
+                            scrollController: vertical,
+                            buildDefaultDragHandles: false,
+                            itemExtent: 56,
+                            itemCount: tracks.length,
+                            itemBuilder: row,
+                            onReorderItem: (from, to) {
+                              final list = model.playlist;
+                              if (list != null && model.canReorder) {
+                                model.changeCollection(
+                                  (saved) => saved.reorder(
+                                    list.id,
+                                    tracks.map(LibraryModel.idOf).toList(),
+                                    from,
+                                    to,
+                                  ),
+                                );
+                              }
+                            },
                           )
                         : ListView.builder(
                             controller: vertical,
@@ -537,6 +640,18 @@ class _LibraryTableState extends State<LibraryTable> {
               ),
               if (selected.isNotEmpty) ...[
                 IconButton(
+                  tooltip: '添加选中歌曲到歌单',
+                  onPressed: () => addToPlaylist(
+                    context,
+                    model,
+                    tracks
+                        .where((song) => selected.contains(song.id))
+                        .map(LibraryModel.idOf)
+                        .toList(),
+                  ),
+                  icon: const Icon(Icons.playlist_add),
+                ),
+                IconButton(
                   tooltip: '取消选择',
                   onPressed: () => markAll(tracks, false),
                   icon: const Icon(Icons.close),
@@ -555,6 +670,13 @@ class _LibraryTableState extends State<LibraryTable> {
                       ? null
                       : () => model.play(tracks.first, fromList: true),
                   child: const Text('播放全部'),
+                ),
+              if (model.view != CollectionView.library &&
+                  (table.sort != '默认顺序' || table.grouped))
+                IconButton(
+                  tooltip: '恢复默认顺序',
+                  onPressed: model.restoreOrder,
+                  icon: const Icon(Icons.sort_rounded),
                 ),
               IconButton(
                 tooltip: table.grouped ? '取消分组' : '按专辑分组',

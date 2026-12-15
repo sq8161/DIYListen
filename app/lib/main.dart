@@ -15,6 +15,8 @@ import 'package:media_kit/media_kit.dart' show MediaKit;
 import 'package:path/path.dart' as path;
 
 import 'catalog.dart';
+import 'collections.dart';
+import 'collection_panel.dart';
 import 'library_model.dart';
 import 'lyric_controller.dart';
 import 'lyric_panel.dart';
@@ -491,8 +493,19 @@ class _ListenAppState extends State<ListenApp> {
       Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: model.collections?.favorites.containsKey(track.id) == true
+                ? '取消喜欢'
+                : '我喜欢',
+            onPressed: () => model.toggleFavorite(track.id),
+            icon: model.collections?.favorites.containsKey(track.id) == true
+                ? const Icon(Icons.favorite, color: Color(0xffec5875), size: 19)
+                : const Icon(Icons.favorite_border, size: 19),
+          ),
           for (int star = 1; star <= 5; star++)
             IconButton(
+              visualDensity: VisualDensity.compact,
               onPressed: () =>
                   model.save(track, rating: track.rating == star ? 0 : star),
               icon: Icon(
@@ -675,7 +688,7 @@ class _ListenAppState extends State<ListenApp> {
   // 由用户规则和实时标签生成侧栏计数，按歌手成员拆分合唱。
   Widget navigation(BuildContext context) {
     final counts = <String, int>{};
-    final tracks = model.catalog?.tracks ?? <Track>[];
+    final tracks = model.libraryTracks;
     for (final song in tracks) {
       for (final name in [
         ...artistsOf(song.artist),
@@ -710,6 +723,7 @@ class _ListenAppState extends State<ListenApp> {
           onTap: model.store == null ? null : () => showSettings(context),
         ),
         navItem('', tracks.length),
+        ...personalNavigation(context, model, search),
         Padding(
           padding: const EdgeInsets.only(left: 12, top: 8),
           child: Row(
@@ -763,7 +777,10 @@ class _ListenAppState extends State<ListenApp> {
   // 允许动态选择自动生成的库。
   Widget navItem(String name, int count) => ListTile(
     dense: true,
-    selected: model.selectedRule == null && model.filter == name,
+    selected:
+        model.view == CollectionView.library &&
+        model.selectedRule == null &&
+        model.filter == name,
     selectedTileColor: const Color(0x2051d5aa),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
     title: Text(

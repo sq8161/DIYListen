@@ -11,7 +11,7 @@ class DatabaseBackups {
   DatabaseBackups(this.root, this.db);
 
   // 主表先写、从表后写，删除时顺序相反。保留自增序列以免复用已移除的歌曲编号。
-  static const tables = [
+  static const legacyTables = [
     'media',
     'preferences',
     'legacy',
@@ -23,6 +23,15 @@ class DatabaseBackups {
     'song_details',
     'view_settings',
     'sqlite_sequence',
+  ];
+
+  static const tables = [
+    ...legacyTables,
+    'playlists',
+    'playlist_items',
+    'favorites',
+    'preferred_copies',
+    'listening_hours',
   ];
 
   // 限制读写范围，避免通过项目内的链接把数据库备份到其他位置。
@@ -84,11 +93,16 @@ class DatabaseBackups {
   }
 
   // 对照当前项目结构和相对路径，先拒绝损坏、跨版本或包含异常对象的备份。
-  void validate() {
-    if (db.select('PRAGMA snapshot.user_version').single.values.first !=
-        db.userVersion) {
+  List<String> validate() {
+    final version = db
+        .select('PRAGMA snapshot.user_version')
+        .single
+        .values
+        .first;
+    if (version != 4 && version != db.userVersion) {
       throw StateError('备份与当前数据库版本不一致');
     }
+    final expected = version == 4 ? legacyTables : tables;
     final rows = db.select(
       "SELECT name, type, sql FROM snapshot.sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type != 'index'",
     );
@@ -98,11 +112,11 @@ class DatabaseBackups {
       ))
         row['name']: row['sql'],
     };
-    if (rows.length != tables.length - 1 ||
+    if (rows.length != expected.length - 1 ||
         rows.any(
           (row) =>
               row['type'] != 'table' ||
-              !tables.contains(row['name']) ||
+              !expected.contains(row['name']) ||
               row['sql'] != schema[row['name']],
         )) {
       throw StateError('备份表结构不匹配');
@@ -130,6 +144,7 @@ class DatabaseBackups {
         }
       }
     }
+    return expected;
   }
 
   // 保留打开的数据库连接，通过单一事务替换记录。校验或插入失败时旧数据仍然可用。
@@ -141,11 +156,12 @@ class DatabaseBackups {
     try {
       db.execute('BEGIN IMMEDIATE');
       try {
-        validate();
+        final available = validate();
         for (final table in tables.reversed) {
           db.execute('DELETE FROM main.$table');
         }
-        for (final table in tables) {
+        // 旧版快照没有歌单和分时统计，恢复时保持新增表为空，不能混用两个项目的编号。
+        for (final table in available) {
           // 插入自增主键会自动重建序列，最后再用快照中的高水位覆盖。
           if (table == 'sqlite_sequence')
             db.execute('DELETE FROM main.sqlite_sequence');
