@@ -1,5 +1,7 @@
 // 文件名：main.dart。功能：实现DIYListen的桌面曲库、属性编辑和歌词页面。用途：Windows首个可运行版本的界面入口。
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+import 'playback_bar.dart';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -30,6 +32,7 @@ class ListenApp extends StatefulWidget {
 
 class _ListenAppState extends State<ListenApp> {
   late final LibraryModel model;
+  late final AppLifecycleListener lifecycle;
   bool dark = true, expanded = false;
   final search = TextEditingController();
   final activeColumns = <String>{'歌手', '专辑', '格式'};
@@ -39,8 +42,15 @@ class _ListenAppState extends State<ListenApp> {
   void initState() {
     super.initState();
     model = LibraryModel(widget.root);
+    lifecycle = AppLifecycleListener(onExitRequested: saveBeforeExit);
     model.addListener(redraw);
     model.initialize();
+  }
+
+  // Windows关闭窗口时先提交最后一次采样，避免依赖进程退出时的组件销毁顺序。
+  Future<AppExitResponse> saveBeforeExit() async {
+    model.flush();
+    return AppExitResponse.exit;
   }
 
   // 模型完成一次操作时只提交一次界面更新。
@@ -53,6 +63,7 @@ class _ListenAppState extends State<ListenApp> {
   // 释放窗口、文件监听和媒体设备。
   @override
   void dispose() {
+    lifecycle.dispose();
     model.removeListener(redraw);
     model.dispose();
     search.dispose();
@@ -197,7 +208,15 @@ class _ListenAppState extends State<ListenApp> {
                     ],
                   ),
           ),
-          if (song != null) ColoredBox(color: panel, child: controls(song)),
+          if (song != null)
+            ColoredBox(
+              color: panel,
+              child: PlaybackBar(
+                key: ValueKey(model.request),
+                model: model,
+                toggleStage: toggleStage,
+              ),
+            ),
         ],
       ),
     );
@@ -513,6 +532,14 @@ class _ListenAppState extends State<ListenApp> {
     redraw();
   }
 
+  // 给日期和歌曲名称分配更多空间，表头和行共用相同宽度比例。
+  int columnWeight(String column) => switch (column) {
+    '歌名' => 4,
+    '最近播放' => 4,
+    '格式' => 1,
+    _ => 2,
+  };
+
   // 根据窗口宽度绘制列表，在歌曲行上提供右键属性编辑。
   Widget library(BuildContext context) {
     final tracks = model.visible;
@@ -543,7 +570,7 @@ class _ListenAppState extends State<ListenApp> {
                 ),
               ),
               Expanded(
-                flex: 3,
+                flex: columnWeight('歌名'),
                 child: Row(
                   children: [
                     cover(track, 38),
@@ -561,10 +588,17 @@ class _ListenAppState extends State<ListenApp> {
               ),
               for (final column in activeColumns)
                 Expanded(
-                  flex: column == '格式' ? 1 : 2,
+                  flex: columnWeight(column),
                   child: Text(
                     switch (column) {
                       '专辑' => track.album,
+                      '播放次数' => '${model.stats[track.id]?.plays ?? 0}',
+                      '累计时长' => playbackTime(
+                        model.stats[track.id]?.elapsedMs ?? 0,
+                      ),
+                      '最近播放' => playedAt(
+                        model.stats[track.id]?.lastPlayed ?? 0,
+                      ),
                       '歌手' => track.artist,
                       _ =>
                         path.extension(track.file).substring(1).toUpperCase(),
@@ -573,9 +607,40 @@ class _ListenAppState extends State<ListenApp> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              IconButton(
-                tooltip: '编辑属性',
-                onPressed: () => edit(context, track),
+              PopupMenuButton<String>(
+                tooltip: '歌曲操作',
+                itemBuilder: (context) => [
+                  PopupMenuItem(
+                    value: 'next',
+                    enabled: !active,
+                    child: const Text('下一首播放'),
+                  ),
+                  PopupMenuItem(
+                    value: 'append',
+                    enabled: !active,
+                    child: const Text('加入队列末尾'),
+                  ),
+                  const PopupMenuItem(value: 'edit', child: Text('编辑属性')),
+                ],
+                onSelected: (action) {
+                  if (action == 'edit') {
+                    edit(context, track);
+                    return;
+                  }
+                  model.enqueue(track.id, next: action == 'next');
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        duration: const Duration(seconds: 1),
+                        content: Text(
+                          action == 'next'
+                              ? '下一首播放《${track.title}》'
+                              : '已将《${track.title}》加入队列末尾',
+                        ),
+                      ),
+                    );
+                },
                 icon: const Icon(Icons.more_horiz, size: 18),
               ),
             ],
@@ -647,44 +712,71 @@ class _ListenAppState extends State<ListenApp> {
               ),
             ],
           ),
-          Row(
-            children: [
-              const SizedBox(width: 46),
-              for (final name in ['歌名', ...activeColumns])
-                Expanded(
-                  flex: name == '歌名'
-                      ? 3
-                      : name == '格式'
-                      ? 1
-                      : 2,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: name == '格式'
-                        ? Text(name)
-                        : TextButton(
-                            onPressed: () => sortBy(name),
-                            child: Text(
-                              name +
-                                  (model.sort == name
-                                      ? (model.descending ? ' ↓' : ' ↑')
-                                      : ''),
-                            ),
-                          ),
-                  ),
-                ),
-              const SizedBox(width: 48),
-            ],
-          ),
           Expanded(
-            child: tracks.isEmpty
-                ? Center(
-                    child: Text(model.catalog == null ? '正在读取项目…' : '没有匹配的歌曲'),
-                  )
-                : ListView.builder(
-                    controller: tableScroll,
-                    itemCount: tracks.length,
-                    itemBuilder: row,
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final units = activeColumns.fold(
+                  columnWeight('歌名'),
+                  (sum, name) => sum + columnWeight(name),
+                );
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    width: math.max(bounds.maxWidth, 94.0 + units * 44),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            const SizedBox(width: 46),
+                            for (final name in ['歌名', ...activeColumns])
+                              Expanded(
+                                flex: columnWeight(name),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: name == '格式'
+                                      ? Text(name)
+                                      : TextButton(
+                                          style: TextButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 2,
+                                            ),
+                                          ),
+                                          onPressed: () => sortBy(name),
+                                          child: Text(
+                                            name +
+                                                (model.sort == name
+                                                    ? (model.descending
+                                                          ? ' ↓'
+                                                          : ' ↑')
+                                                    : ''),
+                                          ),
+                                        ),
+                                ),
+                              ),
+                            const SizedBox(width: 48),
+                          ],
+                        ),
+                        Expanded(
+                          child: tracks.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    model.catalog == null
+                                        ? '正在读取项目…'
+                                        : '没有匹配的歌曲',
+                                  ),
+                                )
+                              : ListView.builder(
+                                  controller: tableScroll,
+                                  itemCount: tracks.length,
+                                  itemBuilder: row,
+                                ),
+                        ),
+                      ],
+                    ),
                   ),
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -693,7 +785,7 @@ class _ListenAppState extends State<ListenApp> {
 
   // 按当前可见性标记列菜单。
   List<PopupMenuEntry<String>> columnItems(BuildContext context) => [
-    for (final key in ['歌手', '专辑', '格式'])
+    for (final key in ['歌手', '专辑', '格式', '播放次数', '累计时长', '最近播放'])
       CheckedPopupMenuItem(
         value: key,
         checked: activeColumns.contains(key),
@@ -723,9 +815,8 @@ class _ListenAppState extends State<ListenApp> {
             ? (item.progress(ms, next) * letters.length).round()
             : 0;
         return TextButton(
-          onPressed: () => model.player.seek(
-            Duration(milliseconds: math.max(0, item.start)),
-          ),
+          onPressed: () =>
+              model.seek(Duration(milliseconds: math.max(0, item.start))),
           child: Text.rich(
             TextSpan(
               children: [
@@ -767,98 +858,6 @@ class _ListenAppState extends State<ListenApp> {
     return StreamBuilder<Duration>(
       stream: model.player.stream.position,
       builder: buildLines,
-    );
-  }
-
-  // 格式化播放位置及总时长。
-  String clock(Duration duration) =>
-      '${duration.inMinutes}:${duration.inSeconds.remainder(60).toString().padLeft(2, '0')}';
-  // 媒体后端负责进度、暂停和播放，界面控制不维护第二个时钟。
-  Widget controls(Track song) {
-    final player = model.player;
-    // 根据后端当前状态切换图标。
-    Widget playButton(BuildContext context, AsyncSnapshot<bool> snapshot) =>
-        IconButton.filled(
-          onPressed: player.playOrPause,
-          icon: Icon(
-            (snapshot.data ?? player.state.playing)
-                ? Icons.pause
-                : Icons.play_arrow,
-          ),
-        );
-    // 同步拖动进度，尚未获取时长时禁止跳转。
-    Widget timeline(BuildContext context, AsyncSnapshot<Duration> snapshot) {
-      final total = player.state.duration.inMilliseconds;
-      final position = player.state.position;
-      return Row(
-        children: [
-          Text(clock(position)),
-          Expanded(
-            child: Slider(
-              max: math.max(1, total.toDouble()),
-              value: position.inMilliseconds
-                  .clamp(0, math.max(0, total))
-                  .toDouble(),
-              onChanged: total <= 0
-                  ? null
-                  : (value) =>
-                        player.seek(Duration(milliseconds: value.round())),
-            ),
-          ),
-          Text(clock(player.state.duration)),
-        ],
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        children: [
-          IconButton(
-            tooltip: '放大播放页',
-            onPressed: toggleStage,
-            icon: const Icon(Icons.album_outlined),
-          ),
-          Expanded(
-            child: Text(
-              song.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          IconButton(
-            onPressed: () => model.move(-1),
-            icon: const Icon(Icons.skip_previous),
-          ),
-          StreamBuilder<bool>(
-            stream: player.stream.playing,
-            builder: playButton,
-          ),
-          IconButton(
-            onPressed: () => model.move(1),
-            icon: const Icon(Icons.skip_next),
-          ),
-          Expanded(
-            flex: 3,
-            child: StreamBuilder<Duration>(
-              stream: player.stream.position,
-              builder: timeline,
-            ),
-          ),
-          if (MediaQuery.sizeOf(context).width >= 740)
-            SizedBox(
-              width: 135,
-              child: StreamBuilder<double>(
-                stream: player.stream.volume,
-                builder: (context, snapshot) => Slider(
-                  value: player.state.volume.clamp(0, 100).toDouble(),
-                  max: 100,
-                  onChanged: player.setVolume,
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 

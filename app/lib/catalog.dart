@@ -70,7 +70,7 @@ class Track {
   String title, artist, album;
   String? manualCover, manualLyric;
   bool tagsEdited = false;
-  int rating = 0, plays = 0;
+  int rating = 0;
   // 保留文件名以便音频标签漏掉现场版本时找到对应歌词。
   Track(this.file, this.title, this.artist, this.album);
   // 按专辑、歌曲、完整歌手、个人歌手逐层回退，合唱中多个个人封面不任意取第一个。

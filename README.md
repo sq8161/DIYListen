@@ -1,6 +1,6 @@
 # DIYListen
 
-DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.2.0，支持Windows桌面端。
+DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.3.0，支持Windows桌面端。
 
 ## 功能
 
@@ -10,9 +10,22 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 - 根据歌名和歌手自动匹配LRC。支持行内时间标记和普通LRC的估算逐字高亮。
 - 封面依次按专辑名、歌名和歌手名匹配。右键歌曲可手动绑定歌词或封面。
 
+### v0.3.0播放系统
+
+1. 双击歌曲或点击“播放全部”，按当前筛选和排序生成队列。切换媒体库、搜索或重新排序不会改变这次播放顺序。
+2. 点击歌曲右侧的“…”可选“下一首播放”“加入队列末尾”或“编辑属性”。队列内同一首歌只保留一份，重复添加会移动位置。打开右下角的“队列”可拖动手柄排序、点播、移出歌曲或仅保留当前曲目。这些操作不改动音乐文件。
+3. 点击上一首左边的模式按钮切换顺序播放、列表循环、单曲循环或随机播放。顺序模式在队尾自然停止，手动切歌可绕回。单曲循环只作用于自然结束。随机模式每轮打乱一次，切回顺序模式恢复原次序。
+4. 在“显示列”中勾选“播放次数”“累计时长”“最近播放”，点击列名排序。每轮实听达到曲长的一半或4分钟中较短的一项时计1次，暂停和跳过的时间不累计，单曲循环每轮重新计算。
+5. 进度条松手后跳转，也可点击歌词定位。静音保留原音量。重启后恢复队列、模式、歌曲、进度、音量和静音状态，保持暂停，继续同一轮计次。正常播放时每3秒保存一次，暂停、切歌和正常退出时立即保存。
+6. 首次打开会将v0.2.0的数据库升级至版本2。旧程序无法读取升级后的数据库，如需回退，请在升级前关闭程序并备份`DIYListen.sqlite3`。
+
+遇到无法打开的歌曲，播放器会提示并跳过。剩余候选全部失效时停止，避免在循环模式反复重试。
+
 ## 从源码运行
 
-本仓库仅提供源码。开发环境使用Flutter 3.50.3、Dart 3.14.3、Visual Studio Build Tools 2022、MSVC、CMake和Windows SDK。请先按[Flutter Windows开发环境说明](https://docs.flutter.dev/platform-integration/windows/setup)配置C++桌面开发工具。
+可从[版本发布页](https://github.com/sq8161/DIYListen/releases)下载Windows x64便携包。解压后将歌曲、歌词、封面分别放入`music/`、`lyric/`、`cover/`，运行`Windows/diylisten.exe`。升级时先退出程序并备份数据库，再更新整个`Windows/`目录。
+
+开发环境使用Flutter 3.50.3、Dart 3.14.3、Visual Studio Build Tools 2022、MSVC、CMake和Windows SDK。请先按[Flutter Windows开发环境说明](https://docs.flutter.dev/platform-integration/windows/setup)配置C++桌面开发工具。
 
 在仓库根目录打开PowerShell，执行以下命令。
 
@@ -46,6 +59,8 @@ dart analyze lib test
 flutter build windows --release
 ```
 
+构建后再次执行`flutter test`会在临时目录使用静音音频验证原生播放。若需要逐首检查本机曲库的MP3和FLAC，可执行`flutter test --concurrency=1 --dart-define=CHECK_LOCAL_MUSIC=true`。该项检查会静音解码每首歌的开头，不写入个人播放记录。
+
 生成的程序位于`app/build/windows/x64/runner/Release/`。运行时需保留该目录中的DLL和`data/`。若单独部署，可将整个Release目录放在与三个资源目录同级的位置。
 
 ## 源码结构
@@ -54,7 +69,8 @@ flutter build windows --release
 | --- | --- |
 | `app/lib/main.dart` | 桌面界面和播放器入口 |
 | `app/lib/catalog.dart`、`app/lib/lyrics.dart` | 标签读取、封面与歌词匹配、LRC解析 |
-| `app/lib/library_model.dart` | 曲库状态和播放队列 |
+| `app/lib/library_model.dart` | 曲库状态与原生播放器事件 |
+| `app/lib/playback.dart`、`app/lib/playback_store.dart`、`app/lib/playback_bar.dart` | 播放顺序、收听计次、SQLite断点、控制栏与队列 |
 | `app/lib/library_store.dart`、`app/lib/library_monitor.dart` | SQLite索引与文件监控 |
 | `app/lib/smart_library.dart`、`app/lib/smart_editor.dart` | 智能库规则与编辑器 |
 | `app/test/` | 单元测试、组件测试与文件系统测试 |
