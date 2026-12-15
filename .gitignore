@@ -1,0 +1,30 @@
+# 文件名：.gitignore。功能：限定源码发布范围。用途：把曲库、数据库、原型及生成文件留在本地。
+/*
+!/.gitignore
+!/README.md
+!/app/
+/app/*
+!/app/pubspec.yaml
+!/app/pubspec.lock
+!/app/lib/
+!/app/test/
+!/app/windows/
+
+# 构建系统还会在宿主工程中生成本地插件链接和临时文件。
+**/ephemeral/
+**/build/
+**/.dart_tool/
+**/.idea/
+**/.vscode/
+**/.env*
+*.sqlite*
+*.db
+*.pfx
+*.key
+*.pem
+*.exe
+*.dll
+*.zip
+*.mp3
+*.flac
+*.lrc
