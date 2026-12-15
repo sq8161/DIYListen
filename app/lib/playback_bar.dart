@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'library_model.dart';
 import 'playback.dart';
+import 'lyric_controller.dart';
+import 'lyric_panel.dart';
 
 // 同一组时长格式用于歌曲进度和累计收听，超过一小时显示小时。
 String playbackTime(int milliseconds) {
@@ -32,11 +34,13 @@ IconData modeIcon(PlayMode mode) => switch (mode) {
 class PlaybackBar extends StatefulWidget {
   final LibraryModel model;
   final VoidCallback toggleStage;
+  final LyricController lyricController;
   // 两个页面共享播放器，拖动预览仅由当前控件维护。
   const PlaybackBar({
     super.key,
     required this.model,
     required this.toggleStage,
+    required this.lyricController,
   });
   // 拖动中不对播放器反复发送跳转请求。
   @override
@@ -89,7 +93,7 @@ class _PlaybackBarState extends State<PlaybackBar> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final compact = width < 840;
+    final compact = width < 940;
     final queue = model.queue;
     final song = model.current!;
     final progress = StreamBuilder<Duration>(
@@ -191,7 +195,7 @@ class _PlaybackBarState extends State<PlaybackBar> {
                       : Icons.volume_up_outlined,
                 ),
               ),
-              if (width >= 550)
+              if (width >= 640)
                 SizedBox(
                   width: 116,
                   child: Slider(
@@ -201,6 +205,7 @@ class _PlaybackBarState extends State<PlaybackBar> {
                     onChangeEnd: (_) => model.flush(),
                   ),
                 ),
+              LyricButtons(widget.lyricController),
               TextButton.icon(
                 onPressed: showQueue,
                 icon: const Icon(Icons.queue_music_rounded),

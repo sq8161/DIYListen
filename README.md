@@ -1,6 +1,6 @@
 # DIYListen
 
-DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.3.0，支持Windows桌面端。
+DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.4.0，支持Windows桌面端。
 
 ## 功能
 
@@ -10,6 +10,14 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 - 根据歌名和歌手自动匹配LRC。支持行内时间标记和普通LRC的估算逐字高亮。
 - 封面依次按专辑名、歌名和歌手名匹配。右键歌曲可手动绑定歌词或封面。
 
+### v0.4.0歌词系统
+
+- 点击底部播放栏靠近队列的歌词图标，打开“歌词设置”。打开“桌面歌词”后，悬浮窗置顶显示。解锁时可拖动，锁定后只显示文字，鼠标可以穿透。
+- 点击播放栏的锁图标解锁。找不到窗口时，在歌词设置中点击“重置位置并解锁”，歌词会回到主屏底部。开关、锁定状态和拖动位置会随项目保存。
+- 可调整字体、字号、已唱色和未唱色，支持自定义六位RGB颜色。桌面歌词另可调节描边和不透明度。设置页显示样式预览。
+- 普通LRC按行时长估算进度，增强LRC按字词时间标记高亮。点击主窗口歌词跳转。同步不准时按每次0.1秒提前或延后，调整范围为正负10秒。校准仅对当前歌曲生效，不改写LRC。
+- 本版数据库升级至版本3。旧程序不能直接读取新版数据库，回退时请使用升级前备份。
+
 ### v0.3.0播放系统
 
 1. 双击歌曲或点击“播放全部”，按当前筛选和排序生成队列。切换媒体库、搜索或重新排序不会改变这次播放顺序。
@@ -17,13 +25,15 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 3. 点击上一首左边的模式按钮切换顺序播放、列表循环、单曲循环或随机播放。顺序模式在队尾自然停止，手动切歌可绕回。单曲循环只作用于自然结束。随机模式每轮打乱一次，切回顺序模式恢复原次序。
 4. 在“显示列”中勾选“播放次数”“累计时长”“最近播放”，点击列名排序。每轮实听达到曲长的一半或4分钟中较短的一项时计1次，暂停和跳过的时间不累计，单曲循环每轮重新计算。
 5. 进度条松手后跳转，也可点击歌词定位。静音保留原音量。重启后恢复队列、模式、歌曲、进度、音量和静音状态，保持暂停，继续同一轮计次。正常播放时每3秒保存一次，暂停、切歌和正常退出时立即保存。
-6. 首次打开会将v0.2.0的数据库升级至版本2。旧程序无法读取升级后的数据库，如需回退，请在升级前关闭程序并备份`DIYListen.sqlite3`。
+6. 从v0.2.0升级时会依次完成媒体库和播放记录的迁移，请先关闭程序并备份`DIYListen.sqlite3`。
 
 遇到无法打开的歌曲，播放器会提示并跳过。剩余候选全部失效时停止，避免在循环模式反复重试。
 
-## 从源码运行
+## 下载与运行
 
 可从[版本发布页](https://github.com/sq8161/DIYListen/releases)下载Windows x64便携包。解压后将歌曲、歌词、封面分别放入`music/`、`lyric/`、`cover/`，运行`Windows/diylisten.exe`。升级时先退出程序并备份数据库，再更新整个`Windows/`目录。
+
+## 从源码运行
 
 开发环境使用Flutter 3.50.3、Dart 3.14.3、Visual Studio Build Tools 2022、MSVC、CMake和Windows SDK。请先按[Flutter Windows开发环境说明](https://docs.flutter.dev/platform-integration/windows/setup)配置C++桌面开发工具。
 
@@ -69,6 +79,9 @@ flutter build windows --release
 | --- | --- |
 | `app/lib/main.dart` | 桌面界面和播放器入口 |
 | `app/lib/catalog.dart`、`app/lib/lyrics.dart` | 标签读取、封面与歌词匹配、LRC解析 |
+| `app/lib/lyric_controller.dart`、`app/lib/lyric_settings.dart` | 歌词同步、单曲校准、样式与位置保存 |
+| `app/lib/lyric_panel.dart`、`app/lib/lyric_painter.dart` | 歌词设置、逐字裁切及桌面绘制 |
+| `app/windows/runner/desktop_lyrics.cpp` | Windows分层窗口、锁定与拖动 |
 | `app/lib/library_model.dart` | 曲库状态与原生播放器事件 |
 | `app/lib/playback.dart`、`app/lib/playback_store.dart`、`app/lib/playback_bar.dart` | 播放顺序、收听计次、SQLite断点、控制栏与队列 |
 | `app/lib/library_store.dart`、`app/lib/library_monitor.dart` | SQLite索引与文件监控 |

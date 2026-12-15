@@ -10,7 +10,8 @@ import 'package:path/path.dart' as path;
 
 import 'catalog.dart';
 import 'library_model.dart';
-import 'lyrics.dart';
+import 'lyric_controller.dart';
+import 'lyric_panel.dart';
 import 'smart_editor.dart';
 import 'smart_library.dart';
 
@@ -32,6 +33,7 @@ class ListenApp extends StatefulWidget {
 
 class _ListenAppState extends State<ListenApp> {
   late final LibraryModel model;
+  late final LyricController lyricController;
   late final AppLifecycleListener lifecycle;
   bool dark = true, expanded = false;
   final search = TextEditingController();
@@ -42,6 +44,7 @@ class _ListenAppState extends State<ListenApp> {
   void initState() {
     super.initState();
     model = LibraryModel(widget.root);
+    lyricController = LyricController(model);
     lifecycle = AppLifecycleListener(onExitRequested: saveBeforeExit);
     model.addListener(redraw);
     model.initialize();
@@ -49,6 +52,7 @@ class _ListenAppState extends State<ListenApp> {
 
   // Windows关闭窗口时先提交最后一次采样，避免依赖进程退出时的组件销毁顺序。
   Future<AppExitResponse> saveBeforeExit() async {
+    lyricController.finish();
     model.flush();
     return AppExitResponse.exit;
   }
@@ -65,6 +69,7 @@ class _ListenAppState extends State<ListenApp> {
   void dispose() {
     lifecycle.dispose();
     model.removeListener(redraw);
+    lyricController.dispose();
     model.dispose();
     search.dispose();
     tableScroll.dispose();
@@ -153,7 +158,12 @@ class _ListenAppState extends State<ListenApp> {
                           ],
                         ),
                       ),
-                      Expanded(child: lyrics(song)),
+                      Expanded(
+                        child: SyncedLyrics(
+                          lyricController,
+                          expanded: expanded,
+                        ),
+                      ),
                     ],
                   )
                 : Row(
@@ -201,7 +211,13 @@ class _ListenAppState extends State<ListenApp> {
                                 ),
                               ),
                               titleBlock(song),
-                              Expanded(flex: 4, child: lyrics(song)),
+                              Expanded(
+                                flex: 4,
+                                child: SyncedLyrics(
+                                  lyricController,
+                                  expanded: expanded,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -215,6 +231,7 @@ class _ListenAppState extends State<ListenApp> {
                 key: ValueKey(model.request),
                 model: model,
                 toggleStage: toggleStage,
+                lyricController: lyricController,
               ),
             ),
         ],
@@ -792,75 +809,6 @@ class _ListenAppState extends State<ListenApp> {
         child: Text(key),
       ),
   ];
-  // 由播放时钟推送进度，只更新歌词区域，不重建整个曲库。
-  Widget lyrics(Track song) {
-    if (model.lines.isEmpty)
-      return Center(
-        child: Text('歌词 · ${song.lyric(model.catalog!.lyrics).reason}'),
-      );
-    // 对已有时间标记使用分段进度，普通LRC使用相邻行插值。
-    Widget buildLines(BuildContext context, AsyncSnapshot<Duration> snapshot) {
-      final ms = (snapshot.data ?? model.player.state.position).inMilliseconds;
-      final lines = model.lines;
-      final active = currentLine(lines, ms);
-      final accent = Theme.of(context).colorScheme.primary;
-      // 逐行处理点击跳转，仅对当前行施加高亮。
-      Widget line(int index) {
-        final item = lines[index];
-        final next = index + 1 < lines.length
-            ? lines[index + 1].start
-            : item.start + 6000;
-        final letters = item.text.runes.toList();
-        final split = index == active
-            ? (item.progress(ms, next) * letters.length).round()
-            : 0;
-        return TextButton(
-          onPressed: () =>
-              model.seek(Duration(milliseconds: math.max(0, item.start))),
-          child: Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: String.fromCharCodes(letters.take(split)),
-                  style: TextStyle(color: accent),
-                ),
-                TextSpan(text: String.fromCharCodes(letters.skip(split))),
-              ],
-            ),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: expanded ? 22 : 14,
-              fontWeight: index == active ? FontWeight.bold : null,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurface.withAlpha(index == active ? 255 : 155),
-            ),
-          ),
-        );
-      }
-
-      return Center(
-        child: SingleChildScrollView(
-          child: Column(
-            children: [
-              for (
-                int i = math.max(0, active - (expanded ? 4 : 1));
-                i < math.min(lines.length, active + (expanded ? 5 : 3));
-                i++
-              )
-                line(i),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return StreamBuilder<Duration>(
-      stream: model.player.stream.position,
-      builder: buildLines,
-    );
-  }
-
   // 将编辑草稿与实际歌曲隔离，点击保存后才提交更改。
   Future<void> edit(BuildContext context, Track track) async {
     final title = TextEditingController(text: track.title),

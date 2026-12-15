@@ -29,6 +29,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  desktop_lyrics_ = std::make_unique<DesktopLyrics>(
+      flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -45,6 +47,7 @@ bool FlutterWindow::OnCreate() {
 
 // 窗口关闭时释放子视图，避免继续向已释放的引擎传递消息。
 void FlutterWindow::OnDestroy() {
+  desktop_lyrics_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

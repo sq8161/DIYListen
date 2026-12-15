@@ -49,7 +49,12 @@ List<LyricLine> parseLrc(String source) {
       ) ??
       0;
   final result = <LyricLine>[];
-  for (final raw in source.split(RegExp(r'\r?\n'))) {
+  for (final sourceLine in source.split(RegExp(r'\r?\n'))) {
+    // 增强LRC也使用尖括号标记字词，只转换合法时间，保留歌词中的其他符号。
+    final raw = sourceLine.replaceAllMapped(
+      RegExp(r'<(\d+:\d{1,2}(?:[.:]\d{1,3})?)>'),
+      (match) => '[${match[1]}]',
+    );
     final tags = timeTag.allMatches(raw).toList();
     if (tags.isEmpty) continue;
     final parts = <TimedPart>[];
@@ -94,3 +99,37 @@ int currentLine(List<LyricLine> lines, int position) {
   }
   return low - 1;
 }
+
+// 将播放时间映射到歌词，显式偏移只影响显示，不改原始行时间或实际收听统计。
+typedef LyricFrame = ({int index, String text, double progress});
+LyricFrame lyricFrame(
+  List<LyricLine> lines,
+  int positionMs,
+  int delayMs, {
+  int durationMs = 0,
+}) {
+  final adjusted = positionMs - delayMs;
+  final index = currentLine(lines, adjusted);
+  if (index < 0)
+    return (index: -1, text: lines.firstOrNull?.text ?? '', progress: 0.0);
+  final line = lines[index];
+  // 末行缺少后继时间，最多使用六秒估算，保留增强歌词的最后一个字标记。
+  var end = index + 1 < lines.length
+      ? lines[index + 1].start
+      : line.start + 6000;
+  if (index == lines.length - 1 &&
+      line.parts.isNotEmpty &&
+      line.parts.last.start > end) {
+    end = line.parts.last.start + 500;
+  }
+  if (durationMs > 0 && durationMs - delayMs < end) end = durationMs - delayMs;
+  return (
+    index: index,
+    text: line.text,
+    progress: line.progress(adjusted, end).clamp(0.0, 1.0),
+  );
+}
+
+// 点击歌词时反向应用校准值，防止跳转后仍落在上一句。
+Duration lyricPosition(LyricLine line, int delayMs) =>
+    Duration(milliseconds: (line.start + delayMs).clamp(0, 0x7fffffff));
