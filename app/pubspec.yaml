@@ -1,0 +1,22 @@
+# 文件名：pubspec.yaml。功能：定义应用和依赖。用途：为Windows正式版锁定初始技术栈。
+name: diylisten
+description: DIYListen本地音乐播放器
+publish_to: none
+version: 0.2.0+2
+environment:
+  sdk: ^3.10.0
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  audio_metadata_reader: ^1.8.1
+  path: ^1.9.1
+  sqlite3: ^2.9.0
+  crypto: ^3.0.8
+  media_kit: ^1.2.6
+  media_kit_libs_audio: ^1.0.7
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
