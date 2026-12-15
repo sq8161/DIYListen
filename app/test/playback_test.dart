@@ -99,7 +99,7 @@ void migration() {
   );
   old.dispose();
   final library = LibraryStore(folder.path);
-  expect(library.db.userVersion, 3);
+  expect(library.db.userVersion, 4);
   final store = PlaybackStore(library.db);
   final queue = PlayQueue(ids: [7], mode: PlayMode.single);
   final round = ListeningRound(positionMs: 5100, heardMs: 5000, counted: true);

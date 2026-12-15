@@ -1,5 +1,7 @@
 // 文件名：catalog.dart。功能：扫描项目、读取标签并匹配资源。用途：供Flutter界面和离线样本测试共用。
 import 'dart:io';
+import 'dart:typed_data';
+import 'tag_header.dart';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:path/path.dart' as path;
@@ -46,6 +48,7 @@ class ResourceIndex {
   static List<String> newBucket() => [];
   // 按层级匹配，保留失效手动选择的优先级，不悄悄替换用户的文件。
   Binding lookup(String? manual, Map<String, List<String>> levels) {
+    if (manual == '') return (file: null, reason: '已解除');
     if (manual != null)
       return files.contains(manual)
           ? (file: manual, reason: '手动')
@@ -70,22 +73,42 @@ class Track {
   String title, artist, album;
   String? manualCover, manualLyric;
   bool tagsEdited = false;
-  int rating = 0;
-  // 保留文件名以便音频标签漏掉现场版本时找到对应歌词。
-  Track(this.file, this.title, this.artist, this.album);
-  // 按专辑、歌曲、完整歌手、个人歌手逐层回退，合唱中多个个人封面不任意取第一个。
-  Binding cover(ResourceIndex index) => index.lookup(manualCover, {
+  int rating = 0, bytes = 0;
+  Set<String> overrides = {};
+  String digest = '';
+  Map<String, String> raw = {}, extra = {};
+  // 按需获取扩展字段，用户修正优先于文件中的原始标签。
+  String value(String key) => switch (key) {
+    'title' => title,
+    'artist' => artist,
+    'album' => album,
+    _ => extra[key] ?? raw[key] ?? '',
+  };
+  // 公开候选层级供绑定界面预览，重名时保留所有路径。
+  Map<String, List<String>> get coverKeys => {
     '专辑': [album],
     '歌名': [title],
     '歌手': [artist],
     '合唱成员': artistsOf(artist),
-  });
-  // 先使用已确认的属性，标签缺少版本信息时再比较完整音频文件名。
-  Binding lyric(ResourceIndex index) => index.lookup(manualLyric, {
+  };
+  // 使用属性推导歌词文件名，未改动歌名或歌手时允许文件名回退。
+  Map<String, List<String>> get lyricKeys => {
     if (artist.isNotEmpty && title.isNotEmpty)
       '歌手与歌名': ['$artist-$title', '$title-$artist'],
     if (!tagsEdited) '文件同名': [path.basenameWithoutExtension(file)],
-  });
+  };
+  // 保留文件名以便音频标签漏掉现场版本时找到对应歌词。
+  Track(this.file, this.title, this.artist, this.album);
+  // 按专辑、歌曲、完整歌手、个人歌手逐层回退，合唱中多个个人封面不任意取第一个。
+  Binding cover(ResourceIndex index) {
+    final match = index.lookup(manualCover, coverKeys);
+    if (manualCover == null && match.reason == '未匹配' && raw['art'] == '1')
+      return (file: null, reason: '内嵌封面');
+    return match;
+  }
+
+  // 手动取消绑定后不自动补回文件。
+  Binding lyric(ResourceIndex index) => index.lookup(manualLyric, lyricKeys);
 }
 
 class Catalog {
@@ -109,14 +132,56 @@ Track readTrack(String root, String file, List<String> warnings) {
   final split = stem.lastIndexOf('-');
   String title = split > 0 ? stem.substring(0, split).trim() : stem;
   String artist = split > 0 ? stem.substring(split + 1).trim() : '', album = '';
+  final source = File(path.join(root, file));
+  final raw = <String, String>{};
   try {
-    final tags = readMetadata(File(path.join(root, file)), getImage: false);
+    final tags = readMetadata(source, getImage: false);
     if (tags.title?.trim().isNotEmpty == true) title = tags.title!.trim();
     if (tags.artist?.trim().isNotEmpty == true) artist = tags.artist!.trim();
     album = tags.album?.trim() ?? '';
+    final ms = tags.duration?.inMilliseconds ?? 0;
+    raw.addAll({
+      'title': tags.title?.trim() ?? '',
+      'artist': tags.artist?.trim() ?? '',
+      'album': album,
+      'albumArtist': tags.albumArtist?.trim() ?? '',
+      'year': tags.year?.year.toString() ?? '',
+      'genre': tags.genres.join('、'),
+      'track': tags.trackNumber?.toString() ?? '',
+      'disc': tags.discNumber?.toString() ?? '',
+      'duration': '$ms',
+      'sampleRate': '${tags.sampleRate ?? 0}',
+      'bitrate': '${ms > 0 ? (source.lengthSync() * 8 / ms).round() : 0}',
+    });
   } catch (error) {
     warnings.add('$file · $error');
   }
 
-  return Track(file, title, artist, album);
+  final format = path.extension(file).toLowerCase();
+  if (['.flac', '.mp3'].contains(format)) {
+    try {
+      final header = TagHeader(source, format);
+      raw.addAll(header.values);
+      raw['writable'] = '1';
+      if (header.bits > 0) raw['bits'] = '${header.bits}';
+      if (header.embedded) raw['art'] = '1';
+      if (header.values.containsKey('title')) title = header.values['title']!;
+      if (header.values.containsKey('artist'))
+        artist = header.values['artist']!;
+      if (header.values.containsKey('album')) album = header.values['album']!;
+    } catch (error) {
+      raw['writeError'] = error.toString();
+    }
+  }
+  return Track(file, title, artist, album)..raw = raw;
+}
+
+// 仅在确实需要显示内嵌图片时调用，避免扫描时把整库图片读入内存。
+Uint8List? readArtwork(String absolute) {
+  try {
+    final images = readMetadata(File(absolute), getImage: true).pictures;
+    return images.firstOrNull?.bytes;
+  } catch (_) {
+    return null;
+  }
 }

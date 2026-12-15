@@ -9,6 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'catalog.dart';
 import 'playback_store.dart';
 import 'lyric_settings.dart';
+import 'table_settings.dart';
 import 'smart_library.dart';
 
 // Windows只加载系统目录的SQLite运行库，避免从音乐项目中查找可执行组件。
@@ -30,10 +31,11 @@ class LibraryStore {
       db.execute('PRAGMA busy_timeout=5000');
       db.execute('PRAGMA foreign_keys=ON');
       final version = db.userVersion;
-      if (version > 3) throw StateError('当前媒体库需要更高版本的DIYListen');
+      if (version > 4) throw StateError('当前媒体库需要更高版本的DIYListen');
       if (version == 0) store.createSchema(root);
       if (db.userVersion == 1) PlaybackStore.migrate(db);
       if (db.userVersion == 2) LyricStore.migrate(db);
+      if (db.userVersion == 3) migrateManagement(db);
       return store;
     } catch (_) {
       db.dispose();
@@ -134,20 +136,83 @@ class LibraryStore {
     if (db.updatedRows == 0) throw StateError('曲目已移出媒体库');
   }
 
+  // 批量编辑在单个事务内提交，未选字段及各自的手动绑定保持原样。
+  void editMany(
+    List<Track> originals,
+    Map<String, String> patch, {
+    String? cover,
+    String? lyric,
+    bool bind = false,
+    bool written = false,
+  }) {
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      for (final old in originals) {
+        final song = track(old.id);
+        if (song.file != old.file || (!written && song.digest != old.digest))
+          throw StateError('曲目已变化，请重新打开属性');
+        // 已写入文件的字段交还文件管理，后续外部标签变化能立即跟随。
+        String merged(String key) => patch[key] ?? song.value(key);
+        edit(
+          song.id,
+          merged('title'),
+          merged('artist'),
+          merged('album'),
+          bind ? cover : song.manualCover,
+          bind ? lyric : song.manualLyric,
+        );
+        if (written) {
+          for (final key in ['title', 'artist', 'album']) {
+            if (patch.containsKey(key))
+              db.execute('UPDATE preferences SET $key=NULL WHERE track_id=?', [
+                song.id,
+              ]);
+          }
+        }
+        final edits = {...song.extra};
+        for (final item in patch.entries) {
+          if (['title', 'artist', 'album'].contains(item.key)) continue;
+          if (written || item.value == (song.raw[item.key] ?? '')) {
+            edits.remove(item.key);
+          } else {
+            edits[item.key] = item.value;
+          }
+        }
+        db.execute('UPDATE song_details SET edits=? WHERE track_id=?', [
+          jsonEncode(edits),
+          song.id,
+        ]);
+      }
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
   // 读取含有用户修正的曲目，扫描任务只触碰原始标签。
   Track songFrom(Row row) =>
       Track(row['file'], row['name'], row['singer'], row['record'])
         ..id = row['id']
+        ..digest = row['digest']
+        ..bytes = row['bytes']
+        ..overrides = {
+          for (final key in ['title', 'artist', 'album'])
+            if (row[key] != null) key,
+          ...(jsonDecode(row['edits'] ?? '{}') as Map).keys.cast<String>(),
+        }
+        ..raw = Map<String, String>.from(jsonDecode(row['raw'] ?? '{}'))
+        ..extra = Map<String, String>.from(jsonDecode(row['edits'] ?? '{}'))
         ..tagsEdited = row['edited'] == 1
         ..rating = row['stars']
         ..manualCover = row['cover']
         ..manualLyric = row['lyric'];
   static const songQuery =
-      '''SELECT m.id,m.file,coalesce(p.title,m.title) AS name,
+      '''SELECT m.id,m.file,m.digest,m.bytes,d.raw,d.edits,p.title,p.artist,p.album,coalesce(p.title,m.title) AS name,
     coalesce(p.artist,m.artist) AS singer,coalesce(p.album,m.album) AS record,
     (p.title IS NOT NULL OR p.artist IS NOT NULL) AS edited,
     p.cover,p.lyric,coalesce(p.rating,0) AS stars FROM media m LEFT JOIN preferences p
-    ON p.track_id=m.id WHERE m.kind='music' AND m.present=1''';
+    ON p.track_id=m.id LEFT JOIN song_details d ON d.track_id=m.id WHERE m.kind='music' AND m.present=1''';
   // 保存属性后只查改动的歌曲，避免触发音频重读。
   Track track(int id) =>
       songFrom(db.select('$songQuery AND m.id=?', [id]).single);
@@ -294,7 +359,9 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
   try {
     final files = enumerate(request);
     final previous = {
-      for (final row in db.select('SELECT * FROM media'))
+      for (final row in db.select(
+        'SELECT m.*,d.track_id AS details_id FROM media m LEFT JOIN song_details d ON m.id=d.track_id',
+      ))
         row['file'] as String: row,
     };
     final missing = <String>{
@@ -305,6 +372,7 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
           file,
     };
     final changed = <String>{...missing};
+    final details = <String, String>{};
     final writes = <String, List<Object?>>{};
     final incoming = <String, int>{};
     int reads = 0, added = 0, renamed = 0;
@@ -314,8 +382,11 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
       final stat = file.statSync();
       if (stat.type != FileSystemEntityType.file)
         throw FileSystemException('文件正在移动', file.path);
+      final needsDetails =
+          old != null && old['kind'] == 'music' && old['details_id'] == null;
       final stamp = stat.modified.microsecondsSinceEpoch;
-      if (request.targets.isEmpty &&
+      if (!needsDetails &&
+          request.targets.isEmpty &&
           old != null &&
           old['present'] == 1 &&
           old['bytes'] == stat.size &&
@@ -327,14 +398,19 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
       final warnings = <String>[];
       Track? song;
       if (kind == 'music' &&
-          (old == null || old['digest'] != digest || old['warning'] != null)) {
+          (needsDetails ||
+              old == null ||
+              old['digest'] != digest ||
+              old['warning'] != null)) {
         reads++;
         song = readTrack(request.root, relative, warnings);
+        details[relative] = jsonEncode(song.raw);
       }
       final after = file.statSync();
       if (after.size != stat.size || after.modified != stat.modified)
         throw FileSystemException('文件仍在写入', file.path);
-      if (old != null &&
+      if (!needsDetails &&
+          old != null &&
           old['present'] == 1 &&
           old['modified'] == stamp &&
           old['digest'] == digest &&
@@ -398,6 +474,13 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
            album=excluded.album,warning=excluded.warning''',
             [relative, ...values],
           );
+          if (details.containsKey(relative)) {
+            db.execute(
+              '''INSERT INTO song_details(track_id,raw) SELECT id,? FROM media WHERE file=?
+              ON CONFLICT(track_id) DO UPDATE SET raw=excluded.raw''',
+              [details[relative], relative],
+            );
+          }
         }
         for (final file in missing) {
           db.execute('UPDATE media SET present=0 WHERE file=?', [file]);

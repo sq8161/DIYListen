@@ -1,6 +1,6 @@
 # DIYListen
 
-DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.4.0，支持Windows桌面端。
+DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.5.0，支持Windows桌面端。
 
 ## 功能
 
@@ -10,13 +10,23 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 - 根据歌名和歌手自动匹配LRC。支持行内时间标记和普通LRC的估算逐字高亮。
 - 封面依次按专辑名、歌名和歌手名匹配。右键歌曲可手动绑定歌词或封面。
 
+### v0.5.0音乐管理
+
+- 单击歌曲选中，按住Ctrl多选，按住Shift连续选择，列表获得焦点后按Ctrl+A全选。也可以勾选复选框。右键歌曲或点击行尾菜单，选择“编辑属性”。批量编辑时只会修改勾选的字段。
+- 支持歌名、歌手、专辑、专辑歌手、作词、作曲、年份、流派、音轨和碟片。音轨和碟片可填写序号或“序号/总数”。属性窗口还显示时长、按文件大小和时长估算的平均码率、采样率、FLAC位深及文件大小。
+- 默认只保存到当前项目。勾选“同时写回音频标签”后先逐首预览差异，点击“备份并写回”才会修改音频。支持标准MP3的ID3v2.3、ID3v2.4文本帧和FLAC的Vorbis注释。其他格式或不支持的标签结构可继续在项目内编辑。
+- 写回会占用额外磁盘空间。在项目根目录的`.diylisten-backups/`内保留原件，先校验副本和音频区摘要，再逐首替换。若中途替换失败，程序尝试恢复本批已替换的文件。写回当前曲目时会短暂停止解码，随后恢复原进度和播放状态。其他应用占用文件时请先关闭占用程序。
+- 单曲属性页可预览歌词和封面候选、手动指定、解除绑定或恢复自动识别。专辑、歌名和歌手均未匹配到外部图片时，可回退到MP3或FLAC内嵌封面。搜索栏右侧的文件夹图标可检查缺失绑定和未使用资源。
+- 拖动列标题调整顺序，拖动分隔线调整宽度，双击分隔线恢复默认宽度。点击标题排序，列菜单可增减字段或恢复默认布局。点击唱片图标按专辑分组，点击定位图标返回正在播放的歌曲。列布局、排序和分组按库保存，深浅主题按项目保存。
+- 本版使用数据库版本4。首次升级需重新读取音频标签，后续扫描复用缓存。旧版无法读取升级后的数据库，请在升级前备份。
+
 ### v0.4.0歌词系统
 
 - 点击底部播放栏靠近队列的歌词图标，打开“歌词设置”。打开“桌面歌词”后，悬浮窗置顶显示。解锁时可拖动，锁定后只显示文字，鼠标可以穿透。
 - 点击播放栏的锁图标解锁。找不到窗口时，在歌词设置中点击“重置位置并解锁”，歌词会回到主屏底部。开关、锁定状态和拖动位置会随项目保存。
 - 可调整字体、字号、已唱色和未唱色，支持自定义六位RGB颜色。桌面歌词另可调节描边和不透明度。设置页显示样式预览。
 - 普通LRC按行时长估算进度，增强LRC按字词时间标记高亮。点击主窗口歌词跳转。同步不准时按每次0.1秒提前或延后，调整范围为正负10秒。校准仅对当前歌曲生效，不改写LRC。
-- 本版数据库升级至版本3。旧程序不能直接读取新版数据库，回退时请使用升级前备份。
+- v0.4.0数据库升级至版本3。旧程序不能直接读取新版数据库，回退时请使用升级前备份。
 
 ### v0.3.0播放系统
 
@@ -69,7 +79,7 @@ dart analyze lib test
 flutter build windows --release
 ```
 
-构建后再次执行`flutter test`会在临时目录使用静音音频验证原生播放。若需要逐首检查本机曲库的MP3和FLAC，可执行`flutter test --concurrency=1 --dart-define=CHECK_LOCAL_MUSIC=true`。该项检查会静音解码每首歌的开头，不写入个人播放记录。
+构建后再次执行`flutter test`会在临时目录使用静音音频验证原生播放。若需要逐首检查本机曲库的MP3和FLAC，可执行`flutter test --concurrency=1 --dart-define=CHECK_LOCAL_MUSIC=true`。测试会静音解码每首歌的开头，并在独立临时项目中验证写回与回退。完整测试需要同时提供MP3和FLAC样本。原始样本仅供读取。
 
 生成的程序位于`app/build/windows/x64/runner/Release/`。运行时需保留该目录中的DLL和`data/`。若单独部署，可将整个Release目录放在与三个资源目录同级的位置。
 
@@ -82,6 +92,8 @@ flutter build windows --release
 | `app/lib/lyric_controller.dart`、`app/lib/lyric_settings.dart` | 歌词同步、单曲校准、样式与位置保存 |
 | `app/lib/lyric_panel.dart`、`app/lib/lyric_painter.dart` | 歌词设置、逐字裁切及桌面绘制 |
 | `app/windows/runner/desktop_lyrics.cpp` | Windows分层窗口、锁定与拖动 |
+| `app/lib/library_table.dart`、`app/lib/table_settings.dart` | 多选、列定制、专辑分组和资源检查 |
+| `app/lib/track_editor.dart`、`app/lib/tag_header.dart`、`app/lib/tag_write.dart` | 属性编辑、标签读写、备份与恢复 |
 | `app/lib/library_model.dart` | 曲库状态与原生播放器事件 |
 | `app/lib/playback.dart`、`app/lib/playback_store.dart`、`app/lib/playback_bar.dart` | 播放顺序、收听计次、SQLite断点、控制栏与队列 |
 | `app/lib/library_store.dart`、`app/lib/library_monitor.dart` | SQLite索引与文件监控 |

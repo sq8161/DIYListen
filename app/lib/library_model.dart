@@ -11,6 +11,8 @@ import 'package:media_kit/media_kit.dart' show Media, Player;
 import 'package:path/path.dart' as path;
 
 import 'catalog.dart';
+import 'table_settings.dart';
+import 'tag_write.dart';
 import 'lyrics.dart';
 import 'playback.dart';
 import 'playback_store.dart';
@@ -45,8 +47,45 @@ class LibraryModel extends ChangeNotifier {
   List<SmartLibrary> custom = [];
   int? selectedRule;
   ScanResult? lastScan;
-  String query = '', filter = '', sort = '歌名', notice = '';
-  bool descending = false, closed = false;
+  String query = '', filter = '', notice = '';
+  bool closed = false, writing = false, dark = true;
+  bool waitingForWrite = false;
+  TableSettings table = TableSettings();
+  // 自定义库以稳定主键区分，重命名不丢失原有视图。
+  String get scope =>
+      selectedRule == null ? 'view:$filter' : 'rule:$selectedRule';
+  // 排序字段始终来自正在浏览的媒体库。
+  String get sort => table.sort;
+  // 保留现有外部排序接口，实际值由当前视图持有。
+  set sort(String key) => table.sort = key;
+  // 排序方向与列设置共同持久化。
+  bool get descending => table.descending;
+  // 切换升降序不重建队列。
+  set descending(bool reverse) => table.descending = reverse;
+  // 改动列或排序后即时保存，失败时保留界面的当前值。
+  void saveView() {
+    try {
+      if (store != null) table.save(store!.db, scope);
+    } catch (error) {
+      showError(error);
+    }
+    notifyListeners();
+  }
+
+  // 主题按整个项目保存，不因切换媒体库改变。
+  void toggleTheme() {
+    dark = !dark;
+    try {
+      store?.db.execute(
+        "INSERT OR REPLACE INTO view_settings VALUES('theme',?)",
+        [dark ? 'dark' : 'light'],
+      );
+    } catch (error) {
+      showError(error);
+    }
+    notifyListeners();
+  }
+
   PlayQueue queue = PlayQueue();
   ListeningRound round = ListeningRound();
   PlaybackStore? playback;
@@ -143,7 +182,17 @@ class LibraryModel extends ChangeNotifier {
   // 同步最新的数据库快照。若扫描期间用户保存属性，以事务提交后的最新记录为准。
   Future<void> accept(ScanResult result) async {
     if (closed) return;
-    store ??= LibraryStore(root);
+    if (store == null) {
+      store = LibraryStore(root);
+      table = TableSettings.load(store!.db, scope);
+      dark =
+          store!.db
+              .select(
+                "SELECT preferences FROM view_settings WHERE scope='theme'",
+              )
+              .firstOrNull?['preferences'] !=
+          'light';
+    }
     custom = store!.libraries();
     for (final file in result.changed) {
       if (path.split(file).first == 'cover') await invalidateCover(file);
@@ -241,6 +290,7 @@ class LibraryModel extends ChangeNotifier {
     filter = name;
     selectedRule = rule;
     query = '';
+    if (store != null) table = TableSettings.load(store!.db, scope);
     notifyListeners();
   }
 
@@ -271,21 +321,39 @@ class LibraryModel extends ChangeNotifier {
   String sortKey(Track track) => switch (sort) {
     '歌手' => track.artist,
     '专辑' => track.album,
-    _ => track.title,
+    '格式' => path.extension(track.file).toLowerCase(),
+    '歌词' => track.lyric(catalog!.lyrics).reason,
+    '封面' => track.cover(catalog!.covers).reason,
+    _ => track.value(fieldKey(sort)),
   };
   // 对相同字段按路径稳定排序，避免同名曲目在刷新时交换位置。
   int compare(Track left, Track right) {
+    if (table.grouped) {
+      final group = left.album.compareTo(right.album);
+      if (group != 0) return sort == '专辑' && descending ? -group : group;
+    }
     final a = stats[left.id], b = stats[right.id];
     final result = switch (sort) {
       '播放次数' => (a?.plays ?? 0).compareTo(b?.plays ?? 0),
       '累计时长' => (a?.elapsedMs ?? 0).compareTo(b?.elapsedMs ?? 0),
       '最近播放' => (a?.lastPlayed ?? 0).compareTo(b?.lastPlayed ?? 0),
+      '评分' => left.rating.compareTo(right.rating),
+      '文件大小' => left.bytes.compareTo(right.bytes),
+      _ when numberFields.containsKey(sort) => numberValue(
+        left,
+      ).compareTo(numberValue(right)),
       _ => sortKey(left).compareTo(sortKey(right)),
     };
     return (descending ? -1 : 1) *
         (result == 0 ? left.file.compareTo(right.file) : result);
   }
 
+  // 音轨等字段按实际数值排序，忽略总数后缀。
+  int numberValue(Track song) =>
+      int.tryParse(
+        song.value(numberFields[sort]!).split('/').first.split('-').first,
+      ) ??
+      0;
   // 智能库基于歌手成员或专辑生成，同一首合唱在全部歌曲中仍只有一条。
   List<Track> get visible {
     final result = <Track>[];
@@ -464,6 +532,11 @@ class LibraryModel extends ChangeNotifier {
         current == null ||
         !player.state.completed)
       return;
+    // 写回期间不能让自动切歌重新占用即将替换的下一首。
+    if (writing) {
+      waitingForWrite = true;
+      return;
+    }
     if (player.state.duration > Duration.zero) {
       move(1, natural: true);
     } else {
@@ -562,6 +635,7 @@ class LibraryModel extends ChangeNotifier {
       }
       final updated = store!.track(track.id);
       catalog!.tracks[index] = updated;
+      tracksById[track.id] = updated;
       if (monitor.busy) recentEdits[track.id] = updated;
       if (current?.id == track.id) {
         current = updated;
@@ -570,6 +644,102 @@ class LibraryModel extends ChangeNotifier {
       notifyListeners();
     } catch (error) {
       showError(error);
+    }
+  }
+
+  // 冻结监听器的扫描提交，写回完成后再按稳定ID刷新，播放和监听事件继续保留。
+  Future<String?> updateTracks(
+    List<Track> songs,
+    Map<String, String> patch, {
+    required bool write,
+    String? cover,
+    String? lyric,
+  }) async {
+    if (writing) throw StateError('正在保存另一批歌曲');
+    writing = true;
+    monitor.suspended = true;
+    String? backup;
+    bool released = false, wasPlaying = false;
+    try {
+      while (monitor.busy && !closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      if (closed) throw StateError('项目已关闭');
+      for (final song in songs) {
+        final current = store!.track(song.id);
+        if (current.digest != song.digest || current.file != song.file)
+          throw StateError('文件已变化，请重新打开属性');
+      }
+      if (write) {
+        final changes = <TagChange>[];
+        for (final song in songs) {
+          final diff = Map<String, String>.of(patch)
+            ..removeWhere((key, value) => (song.raw[key] ?? '') == value);
+          if (diff.isNotEmpty)
+            changes.add((file: song.file, digest: song.digest, patch: diff));
+        }
+        if (changes.isNotEmpty) {
+          // 即使暂停，libmpv也会持有当前文件的句柄。仅在目标包含当前歌曲时释放。
+          if (changes.any((change) => change.file == current?.file)) {
+            wasPlaying = player.state.playing && !finished;
+            released = true;
+            opening = true;
+            failureTimer?.cancel();
+            round.resetPosition(round.positionMs);
+            flush();
+            await player.stop();
+          }
+          backup = await compute(writeTags, (root: root, changes: changes));
+          await compute(scanIndex, (
+            root: root,
+            targets: changes.map((c) => c.file).toSet(),
+          ));
+        }
+      }
+      if (closed) return backup;
+      store!.editMany(
+        songs,
+        patch,
+        cover: cover,
+        lyric: lyric,
+        bind: songs.length == 1,
+        written: write,
+      );
+      final ids = songs.map(idOf).toSet();
+      final tracks = catalog!.tracks;
+      for (int i = 0; i < tracks.length; i++) {
+        if (!ids.contains(tracks[i].id)) continue;
+        final updated = store!.track(tracks[i].id);
+        tracks[i] = updated;
+        tracksById[updated.id] = updated;
+        if (current?.id == updated.id) {
+          current = updated;
+          loadLyrics();
+        }
+      }
+      notifyListeners();
+      return backup;
+    } catch (error) {
+      if (backup != null)
+        throw StateError('已写回文件，项目更新失败，请刷新。备份位于$backup。$error');
+      rethrow;
+    } finally {
+      // 无论写入成功还是失败，都恢复本轮断点与计次状态，不重建原有播放队列。
+      if (released && !closed && current != null) {
+        await play(
+          current!,
+          autoplay: wasPlaying,
+          resume: true,
+          remember: false,
+        );
+      }
+      writing = false;
+      monitor.suspended = false;
+      if (waitingForWrite && !closed) {
+        waitingForWrite = false;
+        move(1, natural: true);
+      }
+      if (!closed) unawaited(monitor.flush());
     }
   }
 

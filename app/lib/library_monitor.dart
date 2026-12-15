@@ -15,6 +15,8 @@ class LibraryMonitor {
   final Set<String> knownFolders = {};
   Timer? quiet, deadline, periodic;
   bool closed = false, busy = false, reconcile = false;
+  // 写回期间保留文件通知，待整批提交后再统一核对。
+  bool suspended = false;
   int failures = 0;
   // 三个目录共享同一队列，避免同时写索引或遗漏扫描过程中的新事件。
   LibraryMonitor(this.root, this.onUpdate, this.onFailure);
@@ -97,7 +99,7 @@ class LibraryMonitor {
 
   // 文件读取不占用界面线程；复制未完成或文件暂时锁定时有限重试。
   Future<void> flush() async {
-    if (closed || busy || (!reconcile && pending.isEmpty)) return;
+    if (closed || suspended || busy || (!reconcile && pending.isEmpty)) return;
     busy = true;
     quiet?.cancel();
     deadline?.cancel();

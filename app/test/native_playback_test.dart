@@ -24,6 +24,15 @@ void main() {
     timeout: const Timeout(Duration(seconds: 30)),
   );
   test(
+    '写回占用中的曲目后保留暂停、播放位置、队列、评分和计次',
+    () => editPlayingCopy(backend.absolute.path),
+    skip:
+        !Platform.isWindows ||
+        !backend.existsSync() ||
+        !const bool.fromEnvironment('CHECK_LOCAL_MUSIC'),
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+  test(
     '只读抽听项目的MP3和FLAC，核对原生时长与播放进度',
     () => checkMusic(backend.absolute.path),
     skip:
@@ -237,6 +246,67 @@ Future<void> skipInvalid(String backend) async {
   } finally {
     model.dispose();
     await Future<void>.delayed(const Duration(milliseconds: 600));
+    await root.delete(recursive: true);
+  }
+}
+
+// 从真实曲库只读复制一首歌，在临时项目验证播放器释放句柄以及数据库回读。
+Future<void> editPlayingCopy(String backend) async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized(libmpv: backend);
+  final root = Directory.systemTemp.createTempSync('diylisten-current-');
+  for (final folder in ['music', 'lyric', 'cover']) {
+    Directory(path.join(root.path, folder)).createSync();
+  }
+  final sample = Directory('../music').listSync().whereType<File>().firstWhere(
+    (song) => song.path.toLowerCase().endsWith('.mp3'),
+  );
+  await sample.copy(path.join(root.path, 'music', '播放测试.mp3'));
+  final model = LibraryModel(root.path);
+  try {
+    await model.initialize();
+    await waitUntil(
+      () => model.player.state.duration.inSeconds > 5,
+      model,
+      '预载测试副本',
+    );
+    final id = model.current!.id;
+    model.save(model.current!, rating: 4);
+    await model.setVolume(0, silence: true);
+    await model.seek(const Duration(seconds: 3));
+    await model.updateTracks([model.current!], {'genre': '爵士'}, write: false);
+    expect(model.current!.overrides, contains('genre'));
+    await model.updateTracks([model.current!], {'genre': '爵士'}, write: true);
+    await waitUntil(
+      () => model.player.state.position.inMilliseconds > 2600,
+      model,
+      '写回后恢复断点',
+    );
+    expect(model.player.state.playing, isFalse);
+    expect(model.current!.overrides, isNot(contains('genre')));
+    expect(model.current!.value('genre'), '爵士');
+    await model.toggle();
+    await waitUntil(() => model.round.heardMs > 350, model, '写回前静音播放');
+    final heard = model.round.heardMs;
+    await model.updateTracks(
+      [model.current!],
+      {'composer': '测试作曲'},
+      write: true,
+    );
+    await waitUntil(
+      () => model.player.state.playing && model.round.heardMs > heard,
+      model,
+      '写回后继续播放',
+    );
+    expect(model.current!.id, id);
+    expect(model.current!.rating, 4);
+    expect(model.current!.value('composer'), '测试作曲');
+    expect(model.current!.value('genre'), '爵士');
+    expect(model.queue.order, [id]);
+    expect(model.stats[id]!.plays, 0);
+  } finally {
+    model.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 650));
     await root.delete(recursive: true);
   }
 }

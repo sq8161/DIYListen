@@ -1,0 +1,659 @@
+// 文件名：library_table.dart。功能：管理歌曲列表、多选、分组、列定制与资源核对。用途：在独立浏览视图中组织和编辑曲库，不改变播放快照。
+import 'dart:math' as math;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'catalog.dart';
+import 'library_model.dart';
+import 'playback_bar.dart';
+import 'table_settings.dart';
+import 'track_editor.dart';
+
+class LibraryTable extends StatefulWidget {
+  final LibraryModel model;
+  final TextEditingController search;
+  final Widget Function(Track, double) cover;
+  // 搜索框与左栏共用输入状态，封面复用主窗口的图片缓存。
+  const LibraryTable(this.model, this.search, this.cover, {super.key});
+  // 多选和滚动位置只属于当前浏览窗口。
+  @override
+  State<LibraryTable> createState() => _LibraryTableState();
+}
+
+class _LibraryTableState extends State<LibraryTable> {
+  final selected = <int>{};
+  final vertical = ScrollController(), horizontal = ScrollController();
+  final keyboard = FocusNode();
+  int? anchor;
+  String scope = '';
+  // 通过共享模型访问已经过滤和排序的曲库。
+  LibraryModel get model => widget.model;
+  // 当前媒体库拥有自己的一组列设置。
+  TableSettings get table => model.table;
+  // 释放所有与窗口相关的交互资源。
+  @override
+  void dispose() {
+    vertical.dispose();
+    horizontal.dispose();
+    keyboard.dispose();
+    super.dispose();
+  }
+
+  // 使用歌曲ID保留排序后的选择，Shift范围以当前列表顺序计算。
+  void select(Track track, List<Track> tracks, {bool toggle = false}) {
+    keyboard.requestFocus();
+    final keys = HardwareKeyboard.instance;
+    setState(() {
+      final start = tracks.indexWhere((t) => t.id == anchor);
+      if (keys.isShiftPressed && start >= 0) {
+        final end = tracks.indexOf(track);
+        if (!keys.isControlPressed) selected.clear();
+        for (int i = math.min(start, end); i <= math.max(start, end); i++) {
+          selected.add(tracks[i].id);
+        }
+      } else {
+        anchor = track.id;
+        if (!toggle && !keys.isControlPressed) selected.clear();
+        if (!selected.add(track.id)) selected.remove(track.id);
+      }
+    });
+  }
+
+  // 右键和行尾按钮共用操作，对多选只执行明确选择的批量命令。
+  List<PopupMenuEntry<String>> actions(Track song) => [
+    const PopupMenuItem(value: 'edit', child: Text('编辑属性')),
+    if (selected.length > 1 && selected.contains(song.id))
+      PopupMenuItem(value: 'batch', child: Text('批量编辑（${selected.length}首）')),
+    const PopupMenuDivider(),
+    PopupMenuItem(
+      value: 'next',
+      enabled: song.id != model.current?.id,
+      child: const Text('下一首播放'),
+    ),
+    PopupMenuItem(
+      value: 'append',
+      enabled: song.id != model.current?.id,
+      child: const Text('加入队列末尾'),
+    ),
+  ];
+
+  // 选择操作后重新验证可见曲目，已移走的歌曲不会进入编辑列表。
+  void act(String action, Track song) {
+    if (action == 'edit') {
+      editTracks(context, model, [song]);
+      return;
+    }
+    if (action == 'batch') {
+      editTracks(
+        context,
+        model,
+        model.visible.where((t) => selected.contains(t.id)).toList(),
+      );
+      return;
+    }
+    model.enqueue(song.id, next: action == 'next');
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 1),
+          content: Text(action == 'next' ? '下一首播放《${song.title}》' : '已加入队列末尾'),
+        ),
+      );
+  }
+
+  // 菜单按鼠标位置展开，独立于播放时钟。
+  Future<void> menu(Offset point, Track song) async {
+    final area = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = RelativeRect.fromRect(
+      area.globalToLocal(point) & const Size(1, 1),
+      Offset.zero & area.size,
+    );
+    final action = await showMenu<String>(
+      context: context,
+      position: position,
+      items: actions(song),
+    );
+    if (mounted && action != null) act(action, song);
+  }
+
+  // 列标题负责排序与拖放，窄边拖动只改变该列宽度。
+  Widget header(String name, double width) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final active = table.sort == name;
+    return DragTarget<String>(
+      onAcceptWithDetails: (drop) {
+        table.move(drop.data, name);
+        model.saveView();
+      },
+      builder: (context, candidates, rejected) => Container(
+        width: width,
+        height: 38,
+        color: candidates.isEmpty ? null : accent.withAlpha(42),
+        child: Row(
+          children: [
+            Expanded(
+              child: Draggable<String>(
+                data: name,
+                axis: Axis.horizontal,
+                feedback: Material(
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(7),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Text(name),
+                  ),
+                ),
+                child: InkWell(
+                  onTap: () {
+                    table.descending = active && !table.descending;
+                    table.sort = name;
+                    model.saveView();
+                  },
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      name + (active ? (table.descending ? ' ↓' : ' ↑') : ''),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: active ? accent : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            MouseRegion(
+              cursor: SystemMouseCursors.resizeColumn,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragStart: (_) => table.widths[name] = width,
+                onHorizontalDragUpdate: (details) => setState(
+                  () => table.widths[name] =
+                      (table.width(name) + details.delta.dx).clamp(64, 600),
+                ),
+                onHorizontalDragEnd: (_) => model.saveView(),
+                onDoubleTap: () {
+                  table.widths.remove(name);
+                  model.saveView();
+                },
+                child: const SizedBox(
+                  width: 16,
+                  height: 28,
+                  child: VerticalDivider(indent: 6, endIndent: 6),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 技术字段和播放统计分别读取原始标签和实时统计缓存。
+  String value(Track song, String name) => switch (name) {
+    '播放次数' => '${model.stats[song.id]?.plays ?? 0}',
+    '累计时长' => playbackTime(model.stats[song.id]?.elapsedMs ?? 0),
+    '最近播放' => playedAt(model.stats[song.id]?.lastPlayed ?? 0),
+    '评分' => song.rating == 0 ? '—' : '★ ${song.rating}',
+    '歌词' => song.lyric(model.catalog!.lyrics).reason,
+    '封面' => song.cover(model.catalog!.covers).reason,
+    '格式' || '时长' || '采样率' || '码率' || '位深' || '文件大小' => technical(song, name),
+    _ => song.value(fieldKey(name)),
+  };
+
+  // 定位时先恢复能看到当前曲目的列表，再按分组头和行高计算精确偏移。
+  void locate() {
+    final id = model.current?.id;
+    if (id == null) return;
+    if (!model.visible.any((song) => song.id == id)) {
+      widget.search.clear();
+      model.choose('');
+    }
+    final tracks = model.visible;
+    final index = tracks.indexWhere((song) => song.id == id);
+    if (index < 0) return;
+    int headers = 0;
+    if (table.grouped) {
+      for (int i = 0; i <= index; i++) {
+        if (i == 0 || tracks[i - 1].album != tracks[i].album) headers++;
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !vertical.hasClients) return;
+      vertical.animateTo(
+        (index * 56 + headers * 48 - vertical.position.viewportDimension * .4)
+            .clamp(0, vertical.position.maxScrollExtent),
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOut,
+      );
+      if (horizontal.hasClients) horizontal.jumpTo(0);
+    });
+  }
+
+  // 为用户提供统一的列选择和布局复位入口。
+  Widget columnsMenu() => PopupMenuButton<String>(
+    tooltip: '显示列与布局',
+    icon: const Icon(Icons.view_column_outlined),
+    onSelected: (name) {
+      if (name == 'reset') {
+        model.table = TableSettings();
+      } else if (!table.columns.remove(name)) {
+        table.columns.add(name);
+      }
+      if (!table.columns.contains(table.sort)) {
+        table.sort = '歌名';
+        table.descending = false;
+      }
+      model.saveView();
+    },
+    itemBuilder: (_) => [
+      const PopupMenuItem(value: 'reset', child: Text('恢复默认布局')),
+      const PopupMenuDivider(),
+      for (final name in columnNames.skip(1))
+        CheckedPopupMenuItem(
+          value: name,
+          checked: table.columns.contains(name),
+          child: Text(name),
+        ),
+    ],
+  );
+
+  // 列头复选框和Ctrl+A共用当前筛选后的可见集合。
+  void markAll(List<Track> tracks, bool all) {
+    setState(() {
+      selected.clear();
+      if (all) selected.addAll(tracks.map(LibraryModel.idOf));
+    });
+  }
+
+  // 固定行高支持快速定位，分组头只负责展示，不作为播放或多选对象。
+  Widget grid(List<Track> tracks) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final groupAt = <int>{};
+    if (table.grouped) {
+      for (int i = 0; i < tracks.length; i++) {
+        if (i == 0 || tracks[i - 1].album != tracks[i].album) groupAt.add(i);
+      }
+    }
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final widths = {for (final col in table.columns) col: table.width(col)};
+        final total =
+            120.0 + widths.values.fold<double>(0.0, (sum, w) => sum + w);
+        if (total < bounds.maxWidth && !table.widths.containsKey('歌名'))
+          widths['歌名'] = widths['歌名']! + bounds.maxWidth - total;
+        // 每行按列头的实际宽度对齐，鼠标双击起播，单击只选择。
+        Widget row(BuildContext context, int index) {
+          final song = tracks[index];
+          final active = song.id == model.current?.id,
+              checked = selected.contains(song.id);
+          return Column(
+            children: [
+              if (groupAt.contains(index))
+                SizedBox(
+                  height: 48,
+                  child: Row(
+                    children: [
+                      widget.cover(song, 36),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          song.album.isEmpty ? '未知专辑' : song.album,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(child: Divider()),
+                    ],
+                  ),
+                ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => select(song, tracks),
+                onSecondaryTapUp: (event) => menu(event.globalPosition, song),
+                onDoubleTap: () => model.play(song, fromList: true),
+                child: Container(
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: checked
+                        ? accent.withAlpha(44)
+                        : active
+                        ? accent.withAlpha(20)
+                        : null,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 36,
+                        child: Checkbox(
+                          value: checked,
+                          onChanged: (_) => select(song, tracks, toggle: true),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 40,
+                        child: IconButton(
+                          tooltip: '播放',
+                          onPressed: () => model.play(song, fromList: true),
+                          icon: Icon(
+                            active ? Icons.graphic_eq : Icons.play_arrow,
+                            size: 18,
+                            color: active ? accent : null,
+                          ),
+                        ),
+                      ),
+                      for (final col in table.columns)
+                        SizedBox(
+                          width: widths[col],
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 12),
+                            child: Row(
+                              children: [
+                                if (col == '歌名' &&
+                                    !table.grouped &&
+                                    widths[col]! >= 110) ...[
+                                  widget.cover(song, 36),
+                                  const SizedBox(width: 10),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    value(song, col),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: active && col == '歌名'
+                                          ? accent
+                                          : null,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      SizedBox(
+                        width: 44,
+                        child: PopupMenuButton<String>(
+                          tooltip: '歌曲操作',
+                          itemBuilder: (_) => actions(song),
+                          onSelected: (action) => act(action, song),
+                          icon: const Icon(Icons.more_horiz, size: 18),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        return Scrollbar(
+          controller: horizontal,
+          thumbVisibility: total > bounds.maxWidth,
+          notificationPredicate: (notification) =>
+              notification.metrics.axis == Axis.horizontal,
+          child: SingleChildScrollView(
+            controller: horizontal,
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: math.max(total, bounds.maxWidth),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 36,
+                        child: Checkbox(
+                          tristate: true,
+                          value: selected.isEmpty
+                              ? false
+                              : selected.length == tracks.length
+                              ? true
+                              : null,
+                          onChanged: tracks.isEmpty
+                              ? null
+                              : (_) => markAll(
+                                  tracks,
+                                  selected.length != tracks.length,
+                                ),
+                        ),
+                      ),
+                      const SizedBox(width: 40),
+                      for (final col in table.columns)
+                        header(col, widths[col]!),
+                    ],
+                  ),
+                  Expanded(
+                    child: tracks.isEmpty
+                        ? Center(
+                            child: Text(
+                              model.catalog == null ? '正在读取项目…' : '没有匹配的歌曲',
+                            ),
+                          )
+                        : ListView.builder(
+                            controller: vertical,
+                            itemCount: tracks.length,
+                            itemBuilder: row,
+                            itemExtentBuilder: (index, dimensions) =>
+                                groupAt.contains(index) ? 104 : 56,
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // 搜索和切换库时清空旧选择，避免批量操作修改已经不可见的歌曲。
+  @override
+  Widget build(BuildContext context) {
+    final tracks = model.visible;
+    if (scope != model.scope) {
+      scope = model.scope;
+      selected.clear();
+      anchor = null;
+    }
+    if (selected.isNotEmpty)
+      selected.retainAll(tracks.map(LibraryModel.idOf).toSet());
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              if (MediaQuery.sizeOf(context).width < 740) const DrawerButton(),
+              Expanded(
+                child: TextField(
+                  controller: widget.search,
+                  onChanged: (query) => setState(() {
+                    selected.clear();
+                    model.query = query;
+                    if (vertical.hasClients) vertical.jumpTo(0);
+                  }),
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: '搜索歌曲、歌手、专辑',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '定位正在播放',
+                onPressed: model.current == null ? null : locate,
+                icon: const Icon(Icons.my_location_outlined),
+              ),
+              IconButton(
+                tooltip: '资源检查',
+                onPressed: model.catalog == null
+                    ? null
+                    : () => resourceReport(context, model),
+                icon: const Icon(Icons.folder_open_outlined),
+              ),
+              IconButton(
+                tooltip: model.lastScan == null
+                    ? '刷新'
+                    : '刷新（核对${model.lastScan!.checked}个文件，读取${model.lastScan!.tagReads}首）',
+                onPressed: model.refresh,
+                icon: const Icon(Icons.refresh),
+              ),
+              IconButton(
+                tooltip: '切换深浅主题',
+                onPressed: model.toggleTheme,
+                icon: Icon(
+                  model.dark
+                      ? Icons.light_mode_outlined
+                      : Icons.dark_mode_outlined,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 15),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  selected.isEmpty
+                      ? '${model.heading}  ·  ${tracks.length}'
+                      : '已选${selected.length}首',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              if (selected.isNotEmpty) ...[
+                IconButton(
+                  tooltip: '取消选择',
+                  onPressed: () => markAll(tracks, false),
+                  icon: const Icon(Icons.close),
+                ),
+                FilledButton(
+                  onPressed: () => editTracks(
+                    context,
+                    model,
+                    tracks.where((t) => selected.contains(t.id)).toList(),
+                  ),
+                  child: Text(selected.length == 1 ? '编辑属性' : '批量编辑'),
+                ),
+              ] else
+                FilledButton(
+                  onPressed: tracks.isEmpty
+                      ? null
+                      : () => model.play(tracks.first, fromList: true),
+                  child: const Text('播放全部'),
+                ),
+              IconButton(
+                tooltip: table.grouped ? '取消分组' : '按专辑分组',
+                onPressed: () {
+                  table.grouped = !table.grouped;
+                  model.saveView();
+                },
+                icon: Icon(
+                  Icons.album_outlined,
+                  color: table.grouped
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                ),
+              ),
+              columnsMenu(),
+            ],
+          ),
+          Expanded(
+            child: Focus(
+              focusNode: keyboard,
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent &&
+                    HardwareKeyboard.instance.isControlPressed &&
+                    event.logicalKey == LogicalKeyboardKey.keyA) {
+                  markAll(tracks, true);
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: grid(tracks),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// 统计实际匹配结果，未使用资源只读展示，不提供文件删除操作。
+Future<void> resourceReport(BuildContext context, LibraryModel model) async {
+  final catalog = model.catalog!;
+  final covers = {...catalog.covers.files}, lyrics = {...catalog.lyrics.files};
+  final noCover = <Track>[], noLyric = <Track>[];
+  for (final song in catalog.tracks) {
+    final cover = song.cover(catalog.covers),
+        lyric = song.lyric(catalog.lyrics);
+    if (cover.file == null && cover.reason != '内嵌封面') {
+      noCover.add(song);
+    } else {
+      covers.remove(cover.file);
+    }
+    if (lyric.file == null) {
+      noLyric.add(song);
+    } else {
+      lyrics.remove(lyric.file);
+    }
+  }
+  final selection = await showDialog<Track>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('资源检查'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final group in {'无歌词': noLyric, '无封面': noCover}.entries)
+                ExpansionTile(
+                  title: Text('${group.key} · ${group.value.length}'),
+                  children: [
+                    for (final song in group.value)
+                      ListTile(
+                        title: Text(song.file),
+                        trailing: const Icon(Icons.edit_outlined),
+                        onTap: () => Navigator.pop(context, song),
+                      ),
+                  ],
+                ),
+              for (final group in {'未使用的歌词': lyrics, '未使用的封面': covers}.entries)
+                ExpansionTile(
+                  title: Text('${group.key} · ${group.value.length}'),
+                  children: [
+                    for (final file in group.value)
+                      ListTile(title: SelectableText(file)),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+  if (selection != null && context.mounted)
+    await editTracks(context, model, [selection]);
+}
