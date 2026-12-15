@@ -2,6 +2,15 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <algorithm>
+#include <array>
+
+namespace {
+constexpr UINT_PTR kPlacementTimer = 0x4419;
+constexpr int kFirstKey = 0x4410;
+constexpr std::array<UINT, 7> kKeys = {
+    VK_SPACE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, 'M', 'L'};
+}  // namespace
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -29,6 +38,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  BindDesktop();
   desktop_lyrics_ = std::make_unique<DesktopLyrics>(
       flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -47,6 +57,8 @@ bool FlutterWindow::OnCreate() {
 
 // 窗口关闭时释放子视图，避免继续向已释放的引擎传递消息。
 void FlutterWindow::OnDestroy() {
+  ConfigureKeys(0);
+  desktop_.reset();
   desktop_lyrics_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -60,6 +72,28 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_GETMINMAXINFO) {
+    auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+    limits->ptMinTrackSize = {700, 540};
+    return 0;
+  }
+  // 退出消息可能在引擎完成异步调用前销毁视图，窗口稳定后就保存普通矩形。
+  if (desktop_ && (message == WM_MOVE || message == WM_SIZE) && !IsIconic(hwnd)) {
+    SetTimer(hwnd, kPlacementTimer, 300, nullptr);
+  }
+  if (desktop_ && message == WM_TIMER && wparam == kPlacementTimer) {
+    KillTimer(hwnd, kPlacementTimer);
+    desktop_->InvokeMethod("moved", std::make_unique<Value>(Placement()));
+    return 0;
+  }
+  if (message == WM_HOTKEY && desktop_ &&
+      wparam >= kFirstKey && wparam < kFirstKey + kKeys.size()) {
+    const int index = static_cast<int>(wparam) - kFirstKey;
+    if (registered_ & (1u << index)) {
+      desktop_->InvokeMethod("shortcut", std::make_unique<Value>(index));
+    }
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -77,4 +111,98 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}
+
+// 同时返回冲突项的下标。某个组合键被占用时，其余组合仍然可用。
+FlutterWindow::List FlutterWindow::ConfigureKeys(int group) {
+  List conflicts;
+  const UINT modifiers = MOD_NOREPEAT | MOD_CONTROL |
+                         (group == 1 ? MOD_ALT : MOD_SHIFT);
+  for (size_t index = 0; index < kKeys.size(); ++index) {
+    const int id = kFirstKey + static_cast<int>(index);
+    const unsigned int mask = 1u << index;
+    if (registered_ & mask) {
+      UnregisterHotKey(GetHandle(), id);
+      registered_ &= ~mask;
+    }
+    if (group != 0) {
+      if (RegisterHotKey(GetHandle(), id, modifiers, kKeys[index])) {
+        registered_ |= mask;
+      } else {
+        conflicts.emplace_back(static_cast<int>(index));
+      }
+    }
+  }
+  return conflicts;
+}
+
+// WINDOWPLACEMENT的普通矩形使用工作区坐标，保留该坐标系供系统原样还原。
+FlutterWindow::List FlutterWindow::Placement() {
+  WINDOWPLACEMENT placement{};
+  placement.length = sizeof(placement);
+  if (!GetWindowPlacement(GetHandle(), &placement)) return {};
+  const RECT& rect = placement.rcNormalPosition;
+  const bool maximized = placement.showCmd == SW_SHOWMAXIMIZED ||
+      (placement.showCmd == SW_SHOWMINIMIZED &&
+       (placement.flags & WPF_RESTORETOMAXIMIZED) != 0);
+  return {Value(static_cast<int>(rect.left)), Value(static_cast<int>(rect.top)),
+          Value(static_cast<int>(rect.right - rect.left)),
+          Value(static_cast<int>(rect.bottom - rect.top)), Value(maximized ? 1 : 0)};
+}
+
+// 负坐标可能来自主屏左侧的显示器，按最近屏幕的工作区计算可见边界。
+void FlutterWindow::RestorePlacement(const List& bounds) {
+  const LONG x = std::get<int>(bounds[0]);
+  const LONG y = std::get<int>(bounds[1]);
+  RECT rect{x, y, x + std::get<int>(bounds[2]), y + std::get<int>(bounds[3])};
+  MONITORINFO screen{};
+  screen.cbSize = sizeof(screen);
+  if (!GetMonitorInfo(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &screen)) return;
+  const LONG left = screen.rcMonitor.left;
+  const LONG top = screen.rcMonitor.top;
+  const LONG width = screen.rcWork.right - screen.rcWork.left;
+  const LONG height = screen.rcWork.bottom - screen.rcWork.top;
+  const LONG w = (std::min)(width, (std::max)(700L, rect.right - x));
+  const LONG h = (std::min)(height, (std::max)(540L, rect.bottom - y));
+  const LONG originX = std::clamp(x, left, left + width - w);
+  const LONG originY = std::clamp(y, top, top + height - h);
+  WINDOWPLACEMENT placement{};
+  placement.length = sizeof(placement);
+  placement.rcNormalPosition = {originX, originY, originX + w, originY + h};
+  placement.showCmd = std::get<int>(bounds[4]) ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
+  SetWindowPlacement(GetHandle(), &placement);
+}
+
+// 通过标准消息编码传递整数，拒绝形状错误的参数，防止宿主在解码时异常退出。
+void FlutterWindow::BindDesktop() {
+  desktop_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "diylisten/desktop",
+      &flutter::StandardMethodCodec::GetInstance());
+  // 只提供快捷键分组与窗口位置操作，不向应用开放任意系统命令。
+  desktop_->SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "placement") {
+      result->Success(Value(Placement()));
+      return;
+    }
+    const auto* args = call.arguments() ? std::get_if<List>(call.arguments()) : nullptr;
+    if (!args) {
+      result->Error("arguments", "缺少窗口参数");
+      return;
+    }
+    for (const auto& item : *args) {
+      const auto* number = std::get_if<int>(&item);
+      if (!number || *number < -100000 || *number > 100000) {
+        result->Error("arguments", "窗口参数越界");
+        return;
+      }
+    }
+    if (call.method_name() == "keys" && args->size() == 1) {
+      result->Success(Value(ConfigureKeys(std::get<int>(args->front()))));
+    } else if (call.method_name() == "restore" && args->size() == 5) {
+      RestorePlacement(*args);
+      result->Success();
+    } else {
+      result->NotImplemented();
+    }
+  });
 }

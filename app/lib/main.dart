@@ -1,11 +1,14 @@
 // 文件名：main.dart。功能：实现DIYListen的桌面曲库、属性编辑和歌词页面。用途：Windows首个可运行版本的界面入口。
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show compute;
 import 'library_table.dart';
 import 'dart:ui' show AppExitResponse;
 import 'playback_bar.dart';
-import 'dart:math' as math;
+import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'desktop_settings.dart';
+import 'settings_panel.dart';
+import 'track_editor.dart' show technical;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' show MediaKit;
@@ -35,10 +38,12 @@ class ListenApp extends StatefulWidget {
 }
 
 class _ListenAppState extends State<ListenApp> {
+  late final DesktopController desktop;
   late final LibraryModel model;
   late final LyricController lyricController;
   late final AppLifecycleListener lifecycle;
   bool expanded = false;
+  double dragOrigin = 0, initialWidth = 0;
   // 主题由项目配置决定，切换视图时沿用同一配色。
   bool get dark => model.dark;
   final artwork = <String, Future<Uint8List?>>{};
@@ -49,6 +54,7 @@ class _ListenAppState extends State<ListenApp> {
     super.initState();
     model = LibraryModel(widget.root);
     lyricController = LyricController(model);
+    desktop = DesktopController(model, lyricController)..addListener(redraw);
     lifecycle = AppLifecycleListener(onExitRequested: saveBeforeExit);
     model.addListener(redraw);
     model.initialize();
@@ -57,6 +63,7 @@ class _ListenAppState extends State<ListenApp> {
   // Windows关闭窗口时先提交最后一次采样，避免依赖进程退出时的组件销毁顺序。
   Future<AppExitResponse> saveBeforeExit() async {
     if (model.writing) return AppExitResponse.cancel;
+    await desktop.capture();
     lyricController.finish();
     model.flush();
     return AppExitResponse.exit;
@@ -74,6 +81,7 @@ class _ListenAppState extends State<ListenApp> {
   void dispose() {
     lifecycle.dispose();
     model.removeListener(redraw);
+    desktop.dispose();
     lyricController.dispose();
     model.dispose();
     search.dispose();
@@ -84,12 +92,13 @@ class _ListenAppState extends State<ListenApp> {
   // 以统一配色组织三栏界面、播放页和底部传输控制。
   @override
   Widget build(BuildContext context) {
+    final accent = accents[desktop.settings.accent];
     final palette =
         ColorScheme.fromSeed(
-          seedColor: const Color(0xff53dab3),
+          seedColor: accent.$2,
           brightness: dark ? Brightness.dark : Brightness.light,
         ).copyWith(
-          primary: dark ? const Color(0xff64e4bf) : const Color(0xff007859),
+          primary: dark ? accent.$2 : accent.$3,
           surface: dark ? const Color(0xff15181f) : Colors.white,
         );
     return MaterialApp(
@@ -108,6 +117,8 @@ class _ListenAppState extends State<ListenApp> {
   Widget workspace(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final song = model.current;
+    final panes = desktop.settings.widths(width, song != null);
+    final showingStage = expanded && song != null;
     final canvas = Theme.of(context).colorScheme.surface;
     final panel = dark ? const Color(0xff1b2029) : const Color(0xfff3f6fa);
     return Scaffold(
@@ -139,95 +150,89 @@ class _ListenAppState extends State<ListenApp> {
               ),
             ),
           Expanded(
-            child: expanded && song != null
-                ? Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          children: [
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton.icon(
-                                onPressed: toggleStage,
-                                icon: const Icon(Icons.arrow_back),
-                                label: const Text('返回媒体库'),
-                              ),
-                            ),
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.all(32),
-                                child: Center(child: cover(song, 460)),
-                              ),
-                            ),
-                            titleBlock(song),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: SyncedLyrics(
-                          lyricController,
-                          expanded: expanded,
-                        ),
-                      ),
-                    ],
-                  )
-                : Row(
-                    children: [
-                      if (width >= 740)
-                        Container(
-                          width: width > 1100 ? 220 : 184,
-                          color: panel,
-                          child: navigation(context),
-                        ),
-                      Expanded(child: LibraryTable(model, search, cover)),
-                      if (width >= 960 && song != null)
-                        Container(
-                          width: math.min(370, width * .265),
-                          color: panel,
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  const Expanded(
-                                    child: Text(
-                                      '正在播放',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Offstage(
+                  offstage: showingStage,
+                  child: TickerMode(
+                    enabled: !showingStage,
+                    child: Row(
+                      children: [
+                        if (panes.left > 0) ...[
+                          Container(
+                            width: panes.left,
+                            color: panel,
+                            child: navigation(context),
+                          ),
+                          divider(
+                            context,
+                            true,
+                            panes.left,
+                            width - panes.right - (panes.right > 0 ? 406 : 398),
+                          ),
+                        ],
+                        Expanded(child: LibraryTable(model, search, cover)),
+                        if (panes.right > 0 && song != null) ...[
+                          divider(
+                            context,
+                            false,
+                            panes.right,
+                            width - panes.left - 406,
+                          ),
+                          Container(
+                            width: panes.right,
+                            color: panel,
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    const Expanded(
+                                      child: Text(
+                                        '正在播放',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  IconButton(
-                                    onPressed: toggleStage,
-                                    icon: const Icon(
-                                      Icons.open_in_full,
-                                      size: 18,
+                                    IconButton(
+                                      onPressed: toggleStage,
+                                      icon: const Icon(
+                                        Icons.open_in_full,
+                                        size: 18,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Flexible(
+                                  flex: 5,
+                                  child: Center(
+                                    child: GestureDetector(
+                                      onTap: toggleStage,
+                                      child: cover(song, 310),
                                     ),
                                   ),
-                                ],
-                              ),
-                              Flexible(
-                                flex: 5,
-                                child: Center(
-                                  child: GestureDetector(
-                                    onTap: toggleStage,
-                                    child: cover(song, 310),
+                                ),
+                                titleBlock(song),
+                                Expanded(
+                                  flex: 4,
+                                  child: SyncedLyrics(
+                                    lyricController,
+                                    expanded: false,
                                   ),
                                 ),
-                              ),
-                              titleBlock(song),
-                              Expanded(
-                                flex: 4,
-                                child: SyncedLyrics(
-                                  lyricController,
-                                  expanded: expanded,
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                    ],
+                        ],
+                      ],
+                    ),
                   ),
+                ),
+                if (showingStage) stage(context, song),
+              ],
+            ),
           ),
           if (song != null)
             ColoredBox(
@@ -240,6 +245,229 @@ class _ListenAppState extends State<ListenApp> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  // 主窗口和播放页使用相同的设置弹窗，防止跨页维护两套快捷键注册。
+  void showSettings(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => SettingsPanel(desktop, reloadProject),
+    );
+  }
+
+  // 先卸载旧根组件并释放播放器和通道，再用恢复后的数据库启动，避免交错注销新回调。
+  Future<void> reloadProject() async {
+    final root = widget.root;
+    if (Platform.isWindows)
+      await LyricController.channel
+          .invokeMethod<void>('hide')
+          .catchError((_) {});
+    runApp(const SizedBox.shrink());
+    await Future<void>.delayed(Duration.zero);
+    await WidgetsBinding.instance.endOfFrame;
+    runApp(ListenApp(root: root));
+  }
+
+  // 分隔线保留足够的鼠标命中宽度，两个方向采用相反增量，限制列表可用宽度。
+  Widget divider(
+    BuildContext context,
+    bool left,
+    double current,
+    double available,
+  ) {
+    final settings = desktop.settings;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        // 以按下时的物理位置为基准。即使一帧到达多个事件也不会漏算增量。
+        dragStartBehavior: DragStartBehavior.down,
+        onHorizontalDragStart: (details) {
+          dragOrigin = details.globalPosition.dx;
+          initialWidth = current;
+        },
+        onHorizontalDragUpdate: (details) {
+          final change = details.globalPosition.dx - dragOrigin;
+          if (left) {
+            settings.left = (initialWidth + change)
+                .clamp(184.0, available.clamp(184.0, 350.0))
+                .toDouble();
+          } else {
+            settings.right = (initialWidth - change)
+                .clamp(260.0, available.clamp(260.0, 480.0))
+                .toDouble();
+          }
+          redraw();
+        },
+        onHorizontalDragEnd: (_) => desktop.save(),
+        onHorizontalDragCancel: () => desktop.save(),
+        onDoubleTap: () {
+          if (left) {
+            settings.left = null;
+          } else {
+            settings.right = null;
+          }
+          desktop.save();
+        },
+        child: SizedBox(
+          width: 8,
+          child: Center(
+            child: Container(
+              width: 3,
+              height: 38,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.outlineVariant,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 播放页沿用浏览页的图片缓存和歌词控制器，切换视图无需重新打开音频。
+  Widget stage(BuildContext context, Track song) {
+    final colors = Theme.of(context).colorScheme;
+    final details = [
+      for (final label in ['格式', '位深', '采样率', '码率']) technical(song, label),
+    ].where((item) => item != '—');
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): toggleStage},
+      child: Focus(
+        autofocus: true,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(-.55, -.28),
+              radius: .95,
+              colors: [
+                Color.alphaBlend(
+                  colors.primary.withValues(alpha: dark ? 0.21 : .14),
+                  colors.surface,
+                ),
+                colors.surface,
+              ],
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: toggleStage,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      label: const Text('返回媒体库'),
+                    ),
+                    const Spacer(),
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      color: colors.primary,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '正在播放',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 2,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: '设置',
+                      onPressed: () => showSettings(context),
+                      icon: const Icon(Icons.settings_outlined),
+                    ),
+                  ],
+                ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 47,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(18),
+                                  child: AspectRatio(
+                                    aspectRatio: 1,
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(14),
+                                        color: colors.surfaceContainerHighest,
+                                        boxShadow: [
+                                          BoxShadow(
+                                            blurRadius: 38,
+                                            offset: const Offset(0, 16),
+                                            color: Colors.black.withValues(
+                                              alpha: dark ? 0.36 : .15,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: toggleStage,
+                                        child: cover(song, 960),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              titleBlock(song),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Container(
+                                  margin: const EdgeInsets.only(
+                                    top: 6,
+                                    bottom: 8,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.primary.withValues(
+                                      alpha: .09,
+                                    ),
+                                    borderRadius: BorderRadius.circular(22),
+                                  ),
+                                  child: Text(
+                                    details.join('   ·   '),
+                                    style: TextStyle(
+                                      color: colors.primary,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 53,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          child: SyncedLyrics(lyricController, expanded: true),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -474,6 +702,13 @@ class _ListenAppState extends State<ListenApp> {
             ],
           ),
         ),
+        ListTile(
+          dense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          leading: const Icon(Icons.settings_outlined, size: 20),
+          title: const Text('设置'),
+          onTap: model.store == null ? null : () => showSettings(context),
+        ),
         navItem('', tracks.length),
         Padding(
           padding: const EdgeInsets.only(left: 12, top: 8),
@@ -547,6 +782,7 @@ class _ListenAppState extends State<ListenApp> {
 
   // 共享同一个模型，以便放大播放后返回原来的库。
   void toggleStage() {
+    FocusManager.instance.primaryFocus?.unfocus();
     expanded = !expanded;
     redraw();
   }

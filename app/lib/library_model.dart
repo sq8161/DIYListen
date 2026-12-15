@@ -49,6 +49,8 @@ class LibraryModel extends ChangeNotifier {
   ScanResult? lastScan;
   String query = '', filter = '', notice = '';
   bool closed = false, writing = false, dark = true;
+  // 恢复提交后，旧播放器在销毁期间不得再用旧队列覆盖快照。
+  bool restoring = false;
   bool waitingForWrite = false;
   TableSettings table = TableSettings();
   // 自定义库以稳定主键区分，重命名不丢失原有视图。
@@ -437,7 +439,7 @@ class LibraryModel extends ChangeNotifier {
 
   // 统计增量与下一次可恢复的断点同时生效，失败后保留增量重试。
   void flush() {
-    if (!dirty || closed || playback == null) return;
+    if (!dirty || closed || restoring || playback == null) return;
     try {
       playback!.checkpoint(queue, current?.id, round, volume, muted, pending);
       pending.clear();
@@ -733,14 +735,19 @@ class LibraryModel extends ChangeNotifier {
           remember: false,
         );
       }
-      writing = false;
-      monitor.suspended = false;
-      if (waitingForWrite && !closed) {
-        waitingForWrite = false;
-        move(1, natural: true);
-      }
-      if (!closed) unawaited(monitor.flush());
+      resumeAfterWrite();
     }
+  }
+
+  // 批量写回和数据库快照共用互斥标志，解锁时补发期间到达的播放结束和文件事件。
+  void resumeAfterWrite() {
+    writing = false;
+    monitor.suspended = false;
+    if (waitingForWrite && !closed) {
+      waitingForWrite = false;
+      move(1, natural: true);
+    }
+    if (!closed) unawaited(monitor.flush());
   }
 
   // 先停止事件投递，再关闭编辑连接和播放设备。
