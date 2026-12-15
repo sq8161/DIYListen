@@ -59,6 +59,15 @@ class PlayQueue {
     mode = next;
   }
 
+  // 预载只能查看已确定的下一首。随机轮结束时仍由正式换轮操作生成新顺序。
+  int? peek(int current) {
+    final index = order.indexOf(current);
+    if (index < 0) return null;
+    if (mode == PlayMode.single) return current;
+    if (index + 1 < order.length) return order[index + 1];
+    return mode == PlayMode.loop ? order.first : null;
+  }
+
   // 自然结束尊重停止与复读，手动上一首、下一首仍可越过单曲循环。
   int? step(int current, int delta, {bool natural = false}) {
     if (order.isEmpty) return null;
@@ -155,6 +164,7 @@ class ListeningRound {
     int duration,
     int clock, {
     required bool playing,
+    double rate = 1,
   }) {
     final previous = _tick;
     final delta = position - positionMs;
@@ -163,13 +173,14 @@ class ListeningRound {
     if (!playing ||
         previous == null ||
         delta <= 0 ||
-        delta > clock - previous + 250)
+        delta > (clock - previous) * rate + 250)
       return (elapsed: 0, increment: false);
     heardMs += delta;
     final count =
         !counted && duration > 0 && heardMs >= min((duration + 1) ~/ 2, 240000);
     counted = counted || count;
-    return (elapsed: delta, increment: count);
+    // 计次按有效听过的内容进度判断，累计收听时间按实际播放速度折算。
+    return (elapsed: (delta / rate).round(), increment: count);
   }
 }
 

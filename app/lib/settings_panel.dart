@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import 'database_backup.dart';
+import 'audio_panel.dart';
 import 'desktop_settings.dart';
 import 'lyric_panel.dart';
 import 'playback.dart';
@@ -217,7 +218,15 @@ class _SettingsPanelState extends State<SettingsPanel> {
             Text(model.muted ? '已静音' : '${model.volume.round()}%'),
           ],
         ),
-        const Divider(height: 36),
+        const Divider(height: 24),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.graphic_eq_rounded),
+          title: const Text('音频增强'),
+          subtitle: const Text('均衡器、倍速、音量标准化、切歌方式与输出设备'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => showAudioPanel(context, model.audio),
+        ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.lyrics_outlined),
@@ -359,7 +368,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                           ),
                         ),
                       ),
-                      const Text('DIYListen  v0.6.0'),
+                      const Text('DIYListen  v0.7.0'),
                       const SizedBox(width: 14),
                       IconButton(
                         tooltip: '关闭设置',

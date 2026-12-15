@@ -2,6 +2,7 @@
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'library_model.dart';
+import 'audio_panel.dart';
 import 'playback.dart';
 import 'lyric_controller.dart';
 import 'lyric_panel.dart';
@@ -204,6 +205,25 @@ class _PlaybackBarState extends State<PlaybackBar> {
                     onChanged: model.setVolume,
                     onChangeEnd: (_) => model.flush(),
                   ),
+                ),
+              if (width >= 730)
+                ListenableBuilder(
+                  listenable: model.audio,
+                  builder: (context, child) {
+                    final effects = model.audio.settings;
+                    final active =
+                        effects.equalizer ||
+                        effects.normalize ||
+                        effects.rate != 1;
+                    return IconButton(
+                      tooltip: '音频增强',
+                      onPressed: () => showAudioPanel(context, model.audio),
+                      icon: Icon(
+                        Icons.graphic_eq_rounded,
+                        color: active ? accent : null,
+                      ),
+                    );
+                  },
                 ),
               LyricButtons(widget.lyricController),
               TextButton.icon(

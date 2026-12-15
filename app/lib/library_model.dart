@@ -7,7 +7,8 @@ import 'smart_library.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:media_kit/media_kit.dart' show Media, Player;
+import 'package:media_kit/media_kit.dart' show Media, Player, Playlist;
+import 'audio_engine.dart';
 import 'package:path/path.dart' as path;
 
 import 'catalog.dart';
@@ -40,6 +41,11 @@ String findRoot(List<String> args) {
 class LibraryModel extends ChangeNotifier {
   final String root;
   final Player player = Player();
+  late final AudioEngine audio;
+  Media? prepared;
+  int? preparedId;
+  Future<void> preparing = Future.value();
+  bool changingPlayback = false;
   final List<StreamSubscription<dynamic>> watchers = [];
   Catalog? catalog;
   late final LibraryMonitor monitor;
@@ -108,11 +114,20 @@ class LibraryModel extends ChangeNotifier {
   final Map<int, Track> recentEdits = {};
   final Map<String, int> coverVersions = {};
   // 播放器只由窗口创建一次，监控刷新不更换正在播放的资源。
-  LibraryModel(this.root) {
+  LibraryModel(this.root, {String? libraryPath}) {
+    audio = AudioEngine(
+      player,
+      root,
+      showError,
+      prepareNext,
+      libraryPath: libraryPath,
+    );
     monitor = LibraryMonitor(root, accept, showError);
   }
   // 先在后台建立数据库，再在主隔离区开启独立的轻量编辑连接。
   Future<void> initialize() async {
+    watchers.add(player.stream.playlist.listen(advancePrepared));
+    watchers.add(player.stream.duration.listen(durationChanged));
     watchers.add(player.stream.completed.listen(onComplete));
     watchers.add(player.stream.error.listen(playbackError));
     watchers.add(player.stream.position.listen(onPosition));
@@ -227,11 +242,13 @@ class LibraryModel extends ChangeNotifier {
           volume = saved.volume;
           muted = saved.muted;
           round = saved.round;
-          await player.setVolume(muted ? 0 : volume);
+          audio.baseVolume = muted ? 0 : volume;
         }
       } catch (error) {
         notice = '无法恢复上次播放：$error';
       }
+      if (closed) return;
+      await audio.load(store!.db);
       if (closed) return;
     }
     // 移除失效项前先找后继，保证删除当前歌曲不会把整条队列重置。
@@ -247,6 +264,8 @@ class LibraryModel extends ChangeNotifier {
       if (current != null) {
         request++;
         current = null;
+        forgetPrepared();
+        audio.select(null);
         lines = [];
         opening = false;
         round = ListeningRound();
@@ -255,6 +274,11 @@ class LibraryModel extends ChangeNotifier {
       }
     } else if (!first && previous != null && find(previous) != null) {
       current = find(previous);
+      if (current?.digest != audio.song?.digest) {
+        audio.select(current);
+        await audio.output();
+      }
+      prepareNext();
       loadLyrics();
       if (pruned) persist();
     } else {
@@ -393,11 +417,14 @@ class LibraryModel extends ChangeNotifier {
     final id = current?.id;
     if (closed || opening || finished || id == null || !player.state.playing)
       return;
+    final length = player.state.duration.inMilliseconds;
+    audio.fadeTail(length - value.inMilliseconds, length);
     final result = round.sample(
       value.inMilliseconds,
       player.state.duration.inMilliseconds,
       clock.elapsedMilliseconds,
       playing: true,
+      rate: player.state.rate,
     );
     if (result.elapsed == 0) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -449,6 +476,112 @@ class LibraryModel extends ChangeNotifier {
     }
   }
 
+  // 打开新文件时旧的预载引用失效，随后到达的播放列表事件不得覆盖新选择。
+  void forgetPrepared() {
+    prepared = null;
+    preparedId = null;
+  }
+
+  // 音频成功解码后才预载后继，避免损坏文件在循环模式下连续尝试。
+  void durationChanged(Duration duration) {
+    if (duration > Duration.zero && !opening) prepareNext();
+  }
+
+  // 每次最多向原生列表追加一首。串行处理增删，避免重排队列时删错正在播放的项目。
+  void prepareNext() {
+    if (closed || opening || finished || current == null) return;
+    if (prepared == null &&
+        audio.settings.mode != TransitionMode.gapless &&
+        player.state.playlist.medias.length < 2)
+      return;
+    final ticket = request;
+    preparing = preparing
+        .then((_) async {
+          if (closed ||
+              ticket != request ||
+              opening ||
+              finished ||
+              current == null)
+            return;
+          final list = player.state.playlist;
+          if (list.index == 1) {
+            if (prepared != null) return;
+            await player.remove(0);
+          }
+          if (closed ||
+              ticket != request ||
+              opening ||
+              finished ||
+              current == null)
+            return;
+          final id = audio.settings.mode == TransitionMode.gapless && !writing
+              ? queue.peek(current!.id)
+              : null;
+          final song = id == null ? null : find(id);
+          final uri = song == null
+              ? null
+              : Uri.file(path.join(root, song.file)).toString();
+          if (prepared != null) {
+            if (preparedId == id && prepared!.extras?['file'] == song?.file)
+              return;
+            forgetPrepared();
+            if (player.state.playlist.medias.length > 1) await player.remove(1);
+          }
+          if (closed ||
+              ticket != request ||
+              writing ||
+              uri == null ||
+              song == null ||
+              player.state.duration <= Duration.zero ||
+              player.state.completed ||
+              finished)
+            return;
+          preparedId = song.id;
+          prepared = Media(
+            uri,
+            start: Duration.zero,
+            extras: {'file': song.file},
+          );
+          await player.add(prepared!);
+        })
+        .catchError((Object error) {
+          if (!closed && ticket == request) {
+            forgetPrepared();
+            showError('预载失败，改用普通切歌：$error');
+          }
+        });
+  }
+
+  // 原生播放器已经推进到下一项，直接切换曲目信息和收听轮次，不再次打开文件或中断输出。
+  void advancePrepared(Playlist playlist) {
+    if (closed ||
+        opening ||
+        finished ||
+        prepared == null ||
+        playlist.index != 1 ||
+        playlist.medias.length < 2 ||
+        !identical(playlist.medias[1], prepared))
+      return;
+    final song = find(preparedId!);
+    forgetPrepared();
+    if (song == null || current == null || queue.peek(current!.id) != song.id) {
+      move(1, natural: true);
+      return;
+    }
+    request++;
+    failureTimer?.cancel();
+    failedTracks.clear();
+    current = song;
+    round = ListeningRound();
+    audio.resetFade();
+    audio.select(song);
+    unawaited(audio.output());
+    loadLyrics();
+    persist();
+    notifyListeners();
+    prepareNext();
+  }
+
   // 从列表起播时冻结当前筛选和排序，队列点播或自动换曲只切换本轮。
   Future<void> play(
     Track track, {
@@ -461,17 +594,31 @@ class LibraryModel extends ChangeNotifier {
     if (closed || find(track.id) == null) return;
     if (fromList) queue.replace(visible.map(idOf), track.id);
     final ticket = ++request;
+    final fade = audio.settings.mode == TransitionMode.fade && autoplay;
+    final fadeOut =
+        fade && player.state.playing && current != null && !recovering;
+    forgetPrepared();
+    changingPlayback = false;
     failureTimer?.cancel();
+    if (fadeOut) {
+      opening = true;
+      await audio.ramp(0);
+      if (closed || ticket != request) return;
+    }
+    audio.resetFade(silent: fade);
     if (!recovering) failedTracks.clear();
     playRequested = autoplay;
     opening = true;
     finished = false;
     if (!resume) round = ListeningRound();
     current = track;
+    audio.select(track);
     loadLyrics();
     if (remember) persist();
     notifyListeners();
     try {
+      await audio.output();
+      if (ticket != request || closed) return;
       await player.open(
         Media(
           Uri.file(path.join(root, track.file)).toString(),
@@ -479,11 +626,13 @@ class LibraryModel extends ChangeNotifier {
         ),
         play: autoplay,
       );
+      if (ticket == request && !closed && fade) unawaited(audio.ramp(1));
     } catch (error) {
       if (ticket == request) skipFailed(error);
     } finally {
       if (ticket == request && !closed) {
         opening = false;
+        prepareNext();
         notifyListeners();
       }
     }
@@ -496,8 +645,28 @@ class LibraryModel extends ChangeNotifier {
       await play(current!);
       return;
     }
+    if (changingPlayback) return;
     playRequested = !player.state.playing;
-    await player.playOrPause();
+    if (audio.settings.mode != TransitionMode.fade) {
+      await player.playOrPause();
+      return;
+    }
+    final ticket = request;
+    changingPlayback = true;
+    try {
+      if (playRequested) {
+        audio.resetFade(silent: true);
+        await audio.output();
+        if (closed || ticket != request) return;
+        await player.play();
+        if (!closed && ticket == request) await audio.ramp(1);
+      } else {
+        if (await audio.ramp(0) && !closed && ticket == request)
+          await player.pause();
+      }
+    } finally {
+      if (ticket == request) changingPlayback = false;
+    }
   }
 
   // 歌词与进度条共用跳转入口，连续拖动时只接受最后一次跳转的完成通知。
@@ -513,6 +682,9 @@ class LibraryModel extends ChangeNotifier {
       return;
     }
     final song = request, ticket = ++seekTicket;
+    audio.resetFade();
+    await audio.output();
+    if (closed || song != request || ticket != seekTicket) return;
     round.resetPosition(target);
     try {
       await player.seek(Duration(milliseconds: target));
@@ -527,8 +699,23 @@ class LibraryModel extends ChangeNotifier {
 
   // 自然结束按模式决定下一首，空音频不自动重复打开。
   void onComplete(bool completed) {
-    if (!completed ||
-        closed ||
+    if (!completed || closed) return;
+    if (prepared != null) {
+      // libmpv先报告当前文件结束，随后才发送原生列表推进事件。
+      // 仅在未发生交接且播放器仍停在末尾时回退，避免重复打开下一首。
+      final ticket = request;
+      Future<void>.delayed(const Duration(milliseconds: 350), () {
+        if (!closed && ticket == request && player.state.completed)
+          finishTrack();
+      });
+      return;
+    }
+    finishTrack();
+  }
+
+  // 正常队尾、无法预载以及普通播放都通过同一路径完成自然换曲。
+  void finishTrack() {
+    if (closed ||
         opening ||
         finished ||
         current == null ||
@@ -598,6 +785,7 @@ class LibraryModel extends ChangeNotifier {
 
   // 队列变动即时落盘，保持队列弹窗和主界面一致。
   void queueChanged() {
+    prepareNext();
     persist();
     notifyListeners();
   }
@@ -608,7 +796,8 @@ class LibraryModel extends ChangeNotifier {
     volume = value.clamp(0, 100);
     dirty = true;
     notifyListeners();
-    await player.setVolume(muted ? 0 : volume);
+    audio.baseVolume = muted ? 0 : volume;
+    await audio.output();
   }
 
   // 静音按钮单独保存开关，便于下次启动还原。
@@ -681,6 +870,9 @@ class LibraryModel extends ChangeNotifier {
             changes.add((file: song.file, digest: song.digest, patch: diff));
         }
         if (changes.isNotEmpty) {
+          // 写回期间停止预载，避免下一首也被解码器持有。
+          prepareNext();
+          await preparing;
           // 即使暂停，libmpv也会持有当前文件的句柄。仅在目标包含当前歌曲时释放。
           if (changes.any((change) => change.file == current?.file)) {
             wasPlaying = player.state.playing && !finished;
@@ -743,6 +935,7 @@ class LibraryModel extends ChangeNotifier {
   void resumeAfterWrite() {
     writing = false;
     monitor.suspended = false;
+    prepareNext();
     if (waitingForWrite && !closed) {
       waitingForWrite = false;
       move(1, natural: true);
@@ -761,6 +954,7 @@ class LibraryModel extends ChangeNotifier {
     for (final subscription in watchers) {
       subscription.cancel();
     }
+    audio.dispose();
     store?.close();
     player.dispose();
     super.dispose();
