@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'catalog.dart';
 import 'music_wall.dart';
+import 'transfer_panel.dart';
 import 'collections.dart';
 import 'collection_panel.dart';
 import 'library_model.dart';
@@ -29,6 +30,8 @@ class _LibraryTableState extends State<LibraryTable> {
   int? anchor;
   BrowseView view = BrowseView.list;
   String? group;
+  (List<Track>, BrowseView)? groupedSource;
+  Map<String, List<Track>> groups = {};
 
   // 返回分组时保留搜索和来源库，清空已不在当前视图中的多选状态。
   void browse(BrowseView next, [String? name]) {
@@ -608,6 +611,8 @@ class _LibraryTableState extends State<LibraryTable> {
                             child: Text(
                               model.catalog == null
                                   ? '正在读取项目…'
+                                  : model.catalog!.tracks.isEmpty
+                                  ? '将歌曲放入项目的music目录，曲库会自动更新'
                                   : model.playlist != null &&
                                         model.query.isEmpty
                                   ? '右键曲库中的歌曲，选择“添加到歌单”'
@@ -662,9 +667,11 @@ class _LibraryTableState extends State<LibraryTable> {
       selected.clear();
       anchor = null;
     }
-    final groups = view == BrowseView.list
-        ? <String, List<Track>>{}
-        : groupTracks(visible, view);
+    // 播放状态变更时复用已分组的只读视图，避免反复拆分歌手名。
+    if (groupedSource != (visible, view)) {
+      groupedSource = (visible, view);
+      groups = view == BrowseView.list ? {} : groupTracks(visible, view);
+    }
     final wall = view != BrowseView.list && group == null;
     final tracks = group == null ? visible : groups[group] ?? <Track>[];
     if (selected.isNotEmpty)
@@ -684,8 +691,20 @@ class _LibraryTableState extends State<LibraryTable> {
                     model.query = query;
                     if (vertical.hasClients) vertical.jumpTo(0);
                   }),
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: model.query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清空搜索',
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => setState(() {
+                              widget.search.clear();
+                              model.query = '';
+                              selected.clear();
+                              if (vertical.hasClients) vertical.jumpTo(0);
+                            }),
+                          ),
                     hintText: '搜索歌曲、歌手、专辑',
                     border: OutlineInputBorder(),
                     isDense: true,
@@ -740,6 +759,15 @@ class _LibraryTableState extends State<LibraryTable> {
               ),
               if (selected.isNotEmpty) ...[
                 IconButton(
+                  tooltip: '导出选中歌曲',
+                  icon: const Icon(Icons.drive_file_move_outline),
+                  onPressed: () => showExport(
+                    context,
+                    model,
+                    tracks.where((song) => selected.contains(song.id)).toList(),
+                  ),
+                ),
+                IconButton(
                   tooltip: '添加选中歌曲到歌单',
                   onPressed: () => addToPlaylist(
                     context,
@@ -770,6 +798,7 @@ class _LibraryTableState extends State<LibraryTable> {
                   child: const Text('播放全部'),
                 ),
               if (!wall &&
+                  selected.isEmpty &&
                   model.view != CollectionView.library &&
                   (table.sort != '默认顺序' || table.grouped))
                 IconButton(
@@ -777,7 +806,7 @@ class _LibraryTableState extends State<LibraryTable> {
                   onPressed: model.restoreOrder,
                   icon: const Icon(Icons.sort_rounded),
                 ),
-              if (!wall)
+              if (!wall && selected.isEmpty)
                 IconButton(
                   tooltip: table.grouped ? '取消分组' : '按专辑分组',
                   onPressed: () {
@@ -791,7 +820,7 @@ class _LibraryTableState extends State<LibraryTable> {
                         : null,
                   ),
                 ),
-              if (!wall) columnsMenu(),
+              if (!wall && selected.isEmpty) columnsMenu(),
             ],
           ),
           Expanded(

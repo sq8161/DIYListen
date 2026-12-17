@@ -74,21 +74,28 @@ class TableSettings {
       [scope],
     ).firstOrNull;
     if (row == null) return result;
-    final saved = jsonDecode(row['preferences']);
-    final columns = (saved['columns'] as List)
-        .whereType<String>()
-        .where(columnNames.contains)
-        .toSet();
-    if (columns.contains('歌名')) result.columns = columns.toList();
-    for (final entry in (saved['widths'] as Map).entries) {
-      if (columnNames.contains(entry.key))
-        result.widths[entry.key] = (entry.value as num)
-            .clamp(64, 600)
-            .toDouble();
+    // 旧版或损坏的单个视图不能阻止整个曲库启动，不改写原始配置。
+    try {
+      final saved = jsonDecode(row['preferences']);
+      final columns = (saved['columns'] as List)
+          .whereType<String>()
+          .where(columnNames.contains)
+          .toSet();
+      if (columns.contains('歌名')) result.columns = columns.toList();
+      for (final entry in (saved['widths'] as Map).entries) {
+        if (columnNames.contains(entry.key))
+          result.widths[entry.key] = (entry.value as num)
+              .clamp(64, 600)
+              .toDouble();
+      }
+      if (columnNames.contains(saved['sort'])) result.sort = saved['sort'];
+      result.descending = saved['descending'] == true;
+      result.grouped = saved['grouped'] == true;
+    } on FormatException {
+      return result;
+    } on TypeError {
+      return result;
     }
-    if (columnNames.contains(saved['sort'])) result.sort = saved['sort'];
-    result.descending = saved['descending'] == true;
-    result.grouped = saved['grouped'] == true;
     return result;
   }
 

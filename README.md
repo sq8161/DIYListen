@@ -1,6 +1,6 @@
 # DIYListen
 
-DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.9.0，支持Windows桌面端。
+DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v1.0.0，支持Windows桌面端。
 
 ## 功能
 
@@ -9,6 +9,17 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 - 使用SQLite保存媒体索引、手动绑定、属性修正和评分。监听目录变化并增量更新。
 - 根据歌名和歌手自动匹配LRC。支持行内时间标记和普通LRC的估算逐字高亮。
 - 封面依次按专辑名、歌名和歌手名匹配。右键歌曲可手动绑定歌词或封面。
+
+### v1.0.0正式版
+
+- **启动与浏览**。启动页、应用图标和侧栏共用新标志。启动失败时可重试或打开其他项目。搜索框新增清空按钮。曲库复用搜索文本、排序结果、分组与侧栏计数，歌曲属性、收藏或排序变化后重新计算。
+- **迁移曲库**。在“设置中心”→“备份与恢复”选择“导出整个曲库”，或在列表勾选歌曲后点击“导出选中歌曲”。选择当前项目以外的目标目录，应用会新建独立子目录并校验文件摘要和SQLite完整性。共享资源只复制一次。请等待“导出完成”后再移动副本。
+- **导出范围**。复制所选音频、匹配的歌词和封面，保留评分、喜欢、播放统计、歌词校准、设置、智能库和歌单名称。歌单成员与播放队列只保留已选歌曲。未匹配的资源、备份目录和播放器程序不随曲库导出。导出副本包含个人资料，请按私人文件保管。
+- **打开副本**。在另一台电脑上启动DIYListen，从“设置中心”→“备份与恢复”→“打开曲库”选择同时包含`music/`、`lyric/`和`cover/`的目录。切换时停止原项目的播放。下次直接启动仍使用程序所在项目，也可将项目路径作为启动参数。
+- **异常恢复**。已有媒体记录的项目每天首次启动时自动保存数据库快照。累计7份启动快照后暂停自动新增，保留已有文件。手动备份和恢复前备份独立保存。部分表格和歌词设置损坏时回退到默认值。若数据库无法打开，请退出程序并保留原项目副本，在副本中使用`.diylisten-backups/database/`下的有效快照作为`DIYListen.sqlite3`，确认数据后再继续使用。快照不包含媒体文件。
+- **检查更新**。在“设置中心”→“关于与更新”手动查询GitHub正式版。应用只获取公开版本信息，下载安装由用户在发布页完成。
+
+v0.9.0升级到v1.0.0沿用版本5数据库。升级前请从托盘完全退出程序并备份数据库。
 
 ### v0.9.0曲库视图与Windows桌面控制
 
@@ -83,7 +94,10 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 
 ## 下载与运行
 
-可从[版本发布页](https://github.com/sq8161/DIYListen/releases)下载Windows x64便携包。解压后将歌曲、歌词、封面分别放入`music/`、`lyric/`、`cover/`，运行`Windows/diylisten.exe`。升级时先退出程序并备份数据库，再更新整个`Windows/`目录。
+从[版本发布页](https://github.com/sq8161/DIYListen/releases/latest)选择Windows x64安装包或便携包。两种包均不包含歌曲及个人数据，当前未进行代码签名。
+
+- **MSI安装包**。按当前用户安装到`%LOCALAPPDATA%\DIYListen`。从开始菜单启动DIYListen，使用“DIYListen Library”快捷方式打开默认项目目录。安装版不会自动迁移原便携目录，请通过“打开曲库”选择原项目。
+- **ZIP便携包**。完整解压后将歌曲、歌词、封面分别放入`music/`、`lyric/`、`cover/`，运行`Windows/diylisten.exe`。已有便携版升级时只替换整个`Windows/`目录，保留根目录的数据库和三个资源目录。
 
 ## 从源码运行
 
@@ -125,6 +139,8 @@ flutter build windows --release
 
 生成的程序位于`app/build/windows/x64/runner/Release/`。运行时需保留该目录中的DLL和`data/`。若单独部署，可将整个Release目录放在与三个资源目录同级的位置。
 
+发布工具位于`app/tool/`。在`app/`目录使用`flutter test tool/build_icon.dart`重新生成原生图标，然后构建Windows正式版。可用64位Python 3.12运行`python tool/build_msi.py DIYListen.msi`创建新安装包。脚本使用该版本自带的`msilib`，拒绝覆盖已有安装包。运行`flutter test --dart-define=CHECK_NETWORK=true test/stable_test.dart`可额外验证GitHub在线查询。
+
 ## 源码结构
 
 | 路径 | 职责 |
@@ -141,6 +157,8 @@ flutter build windows --release
 | `app/lib/lyric_controller.dart`、`app/lib/lyric_settings.dart` | 歌词同步、单曲校准、样式与位置保存 |
 | `app/lib/lyric_panel.dart`、`app/lib/lyric_painter.dart` | 歌词设置、逐字裁切及桌面绘制 |
 | `app/windows/runner/desktop_lyrics.cpp` | Windows分层窗口、锁定与拖动 |
+| `app/lib/portable.dart`、`app/lib/transfer_panel.dart` | 曲库迁移、文件与数据库校验 |
+| `app/lib/brand.dart`、`app/lib/release_center.dart` | 应用标志及版本检查 |
 | `app/lib/music_wall.dart`、`app/lib/artwork_color.dart` | 分组浏览、封面缩略图取色 |
 | `app/windows/runner/desktop_shell.cpp` | 全屏、迷你窗口、系统托盘与Windows媒体会话 |
 | `app/lib/library_table.dart`、`app/lib/table_settings.dart` | 多选、列定制、专辑分组和资源检查 |

@@ -7,10 +7,12 @@ import 'audio_panel.dart';
 import 'desktop_settings.dart';
 import 'lyric_panel.dart';
 import 'playback.dart';
+import 'release_center.dart';
+import 'transfer_panel.dart';
 
 class SettingsPanel extends StatefulWidget {
   final DesktopController desktop;
-  final Future<void> Function() reload;
+  final Future<void> Function([String?]) reload;
   // 恢复成功后由应用入口重建播放器，避免设置弹窗直接管理设备。
   const SettingsPanel(this.desktop, this.reload, {super.key});
   // 每次打开时重新读取可用备份列表，不沿用其他项目的文件。
@@ -346,6 +348,35 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Widget database(BuildContext context) => ListView(
     children: [
       const SizedBox(height: 12),
+      const Text(
+        '当前曲库',
+        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+      ),
+      SelectableText(desktop.model.root),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          OutlinedButton.icon(
+            onPressed: () => chooseProject(desktop.model, widget.reload),
+            icon: const Icon(Icons.folder_open),
+            label: const Text('打开曲库'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: desktop.model.tracksById.isEmpty
+                ? null
+                : () => showExport(
+                    context,
+                    desktop.model,
+                    desktop.model.tracksById.values.toList(),
+                  ),
+            icon: const Icon(Icons.drive_file_move_outline),
+            label: const Text('导出整个曲库'),
+          ),
+        ],
+      ),
+      const Divider(height: 28),
       Row(
         children: [
           const Expanded(
@@ -362,7 +393,9 @@ class _SettingsPanelState extends State<SettingsPanel> {
         ],
       ),
       const SizedBox(height: 12),
-      const Text('包含媒体索引、歌曲属性、绑定、评分、歌单、收藏、播放记录和设置。音乐、歌词、封面文件需单独保存。'),
+      const Text(
+        '包含媒体索引、歌曲属性、绑定、评分、歌单、收藏、播放记录和设置。音乐、歌词、封面文件需单独保存。已有曲库每日首次启动时自动备份，累计7份后停止自动新增，手动备份仍可使用。',
+      ),
       const SizedBox(height: 8),
       const SelectableText('项目目录下的.diylisten-backups/database'),
       if (message.isNotEmpty)
@@ -404,6 +437,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         ('桌面集成', Icons.desktop_windows_outlined, integration()),
         ('快捷键', Icons.keyboard_outlined, keys(context)),
         ('备份与恢复', Icons.storage_rounded, database(context)),
+        ('关于与更新', Icons.info_outline, const ReleaseCenter()),
       ];
       return PopScope(
         canPop: !busy,
@@ -453,7 +487,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                       const Padding(
                         padding: EdgeInsets.fromLTRB(12, 26, 0, 0),
                         child: Text(
-                          'DIYListen v0.9.0',
+                          'DIYListen v$appVersion',
                           style: TextStyle(fontSize: 12),
                         ),
                       ),

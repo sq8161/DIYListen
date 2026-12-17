@@ -2,6 +2,8 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart' show compute;
 import 'library_table.dart';
+import 'brand.dart';
+import 'transfer_panel.dart';
 import 'artwork_color.dart';
 import 'dart:ui' show AppExitResponse;
 import 'playback_bar.dart';
@@ -163,8 +165,64 @@ class _ListenAppState extends State<ListenApp> {
     );
   }
 
+  // 首次扫描完成后立即显示曲库。启动失败保留错误和恢复入口，避免进度条无限等待。
+  Widget startup(BuildContext context) {
+    final failed = model.notice.isNotEmpty;
+    return Scaffold(
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 450),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                listenMark(90),
+                const SizedBox(height: 18),
+                const Text(
+                  'DIYListen',
+                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 28),
+                if (!failed) ...[
+                  const SizedBox(width: 190, child: LinearProgressIndicator()),
+                  const SizedBox(height: 16),
+                  const Text('正在核对本地曲库…'),
+                ] else ...[
+                  SelectableText(model.notice, textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  const Text(
+                    '请检查三个资源目录及数据库。可从项目下的.diylisten-backups/database取用备份。',
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 10,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () => chooseProject(model, reloadProject),
+                        child: const Text('打开其他曲库'),
+                      ),
+                      FilledButton(
+                        onPressed: () {
+                          model.refresh();
+                          redraw();
+                        },
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // 在窄窗口保留曲库与播放器，通过底部按钮访问放大歌词。
   Widget workspace(BuildContext context) {
+    if (model.catalog == null) return startup(context);
     final size = MediaQuery.sizeOf(context);
     final mini = desktop.mode == WindowMode.mini || size.height < 190;
     if (!mini) normalSize = size;
@@ -464,8 +522,14 @@ class _ListenAppState extends State<ListenApp> {
   }
 
   // 先卸载旧根组件并释放播放器和通道，再用恢复后的数据库启动，避免交错注销新回调。
-  Future<void> reloadProject() async {
-    final root = widget.root;
+  Future<void> reloadProject([String? selectedRoot]) async {
+    final root = selectedRoot ?? widget.root;
+    if (selectedRoot != null) {
+      await desktop.capture();
+      lyricController.finish();
+      model.flush();
+      if (model.dirty) throw StateError('原曲库播放记录尚未保存');
+    }
     await desktop.setMode(WindowMode.normal);
     if (Platform.isWindows)
       await LyricController.channel
@@ -907,19 +971,25 @@ class _ListenAppState extends State<ListenApp> {
     );
   }
 
+  List<Track>? navigationSource;
+  final counts = <String, int>{};
+  List<String> names = [];
   // 由用户规则和实时标签生成侧栏计数，按歌手成员拆分合唱。
   Widget navigation(BuildContext context) {
-    final counts = <String, int>{};
     final tracks = model.libraryTracks;
-    for (final song in tracks) {
-      for (final name in [
-        ...artistsOf(song.artist),
-        if (song.album.isNotEmpty) '专辑 · ${song.album}',
-      ]) {
-        counts[name] = (counts[name] ?? 0) + 1;
+    if (!identical(navigationSource, tracks)) {
+      navigationSource = tracks;
+      counts.clear();
+      for (final song in tracks) {
+        for (final name in [
+          ...artistsOf(song.artist),
+          if (song.album.isNotEmpty) '专辑 · ${song.album}',
+        ]) {
+          counts[name] = (counts[name] ?? 0) + 1;
+        }
       }
+      names = counts.keys.toList()..sort();
     }
-    final names = counts.keys.toList()..sort();
     final accent = Theme.of(context).colorScheme.primary;
     return ListView(
       padding: const EdgeInsets.all(10),
@@ -928,7 +998,7 @@ class _ListenAppState extends State<ListenApp> {
           padding: const EdgeInsets.fromLTRB(8, 19, 8, 24),
           child: Row(
             children: [
-              Icon(Icons.graphic_eq, color: accent),
+              listenMark(29),
               const SizedBox(width: 6),
               const Text(
                 'DIYListen',

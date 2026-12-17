@@ -4,6 +4,10 @@
 #include <optional>
 #include <algorithm>
 #include <array>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <wrl/client.h>
+#include "utils.h"
 
 namespace {
 constexpr UINT_PTR kPlacementTimer = 0x4419;
@@ -189,6 +193,40 @@ void FlutterWindow::BindDesktop() {
       &flutter::StandardMethodCodec::GetInstance());
   // 各分支先验证参数类型，只接受预定义的桌面操作。
   desktop_->SetMethodCallHandler([this](const auto& call, auto result) {
+    // 跳转地址固定在程序内，不直接执行网络响应里的地址或下载文件。
+    if (call.method_name() == "releases") {
+      const auto opened = ShellExecuteW(GetHandle(), L"open",
+          L"https://github.com/sq8161/DIYListen/releases/latest",
+          nullptr, nullptr, SW_SHOWNORMAL);
+      result->Success(Value(reinterpret_cast<INT_PTR>(opened) > 32));
+      return;
+    }
+    // 只接收真实文件系统目录，取消与读取失败分别反馈给Flutter。
+    if (call.method_name() == "folder") {
+      Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+      HRESULT status = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+          CLSCTX_INPROC_SERVER, IID_PPV_ARGS(picker.GetAddressOf()));
+      if (SUCCEEDED(status)) {
+        status = picker->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                                    FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
+      }
+      if (SUCCEEDED(status)) status = picker->Show(GetHandle());
+      if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        result->Success();
+        return;
+      }
+      Microsoft::WRL::ComPtr<IShellItem> selection;
+      if (SUCCEEDED(status)) status = picker->GetResult(selection.GetAddressOf());
+      PWSTR folder = nullptr;
+      if (SUCCEEDED(status)) status = selection->GetDisplayName(SIGDN_FILESYSPATH, &folder);
+      if (SUCCEEDED(status) && folder) {
+        result->Success(Value(Utf8FromUtf16(folder)));
+      } else {
+        result->Error("folder", "系统无法读取所选目录");
+      }
+      CoTaskMemFree(folder);
+      return;
+    }
     if (call.method_name() == "placement") {
       result->Success(Value(Placement()));
       return;

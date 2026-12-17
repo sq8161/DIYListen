@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'package:flutter/painting.dart';
 import 'library_monitor.dart';
+import 'database_backup.dart';
 import 'library_store.dart';
 import 'smart_library.dart';
 import 'dart:io';
@@ -62,14 +63,28 @@ class LibraryModel extends ChangeNotifier {
   // 隐藏只影响常规浏览，个人歌单仍能播放其指定的具体文件。
   bool folded(Track track) => collections?.hidden(track, tracksById) ?? false;
   // 根据当前可见文件计算侧栏数量，避免离线成员计入可播放曲目。
-  List<Track> get libraryTracks =>
-      tracksById.values.where((song) => !folded(song)).toList();
+  List<Track> get libraryTracks => _library ??= List.unmodifiable(
+    tracksById.values.where((song) => !folded(song)),
+  );
+  List<Track>? _library;
+  List<Track>? _visible;
+  Object? _viewKey;
+  final _searchIndex = <Track, String>{};
+
+  // 只在歌曲、规则依赖或收藏关系变动时使缓存失效。播放进度和窗口通知不需要重新排序。
+  void invalidateLibrary() {
+    _library = null;
+    _visible = null;
+    _searchIndex.clear();
+  }
+
   // 把收藏与歌单事务的失败显示在主窗口，成功后同步所有使用同一模型的视图。
   bool changeCollection(void Function(Collections) action) {
     final saved = collections;
     if (saved == null || closed || restoring) return false;
     try {
       action(saved);
+      invalidateLibrary();
       if (view == CollectionView.playlist && playlist == null) {
         choose('');
       } else {
@@ -193,7 +208,10 @@ class LibraryModel extends ChangeNotifier {
     watchers.add(player.stream.position.listen(onPosition));
     watchers.add(player.stream.playing.listen(onPlaying));
     checkpointTimer = Timer.periodic(const Duration(seconds: 3), checkpoint);
+    final warning = await compute(protectStartup, root);
+    if (closed) return;
     await monitor.start();
+    if (!closed && warning != null && notice.isEmpty) showError(warning);
   }
 
   // 同一次打开可能收到多条解码错误，短暂合并并核对当前请求，避免跳过后续正常歌曲。
@@ -277,11 +295,14 @@ class LibraryModel extends ChangeNotifier {
     }
     if (closed) return;
     final next = result.catalog;
-    for (final id in recentEdits.keys) {
-      final index = next.tracks.indexWhere((song) => song.id == id);
-      if (index >= 0) next.tracks[index] = store!.track(id);
+    if (recentEdits.isNotEmpty) {
+      for (final (index, track) in next.tracks.indexed) {
+        if (recentEdits.containsKey(track.id))
+          next.tracks[index] = store!.track(track.id);
+      }
     }
     recentEdits.clear();
+    invalidateLibrary();
     catalog = next;
     lastScan = result;
     if (next.warnings.isNotEmpty)
@@ -453,6 +474,24 @@ class LibraryModel extends ChangeNotifier {
       0;
   // 智能库基于歌手成员或专辑生成，同一首合唱在全部歌曲中仍只有一条。
   List<Track> get visible {
+    final key = (
+      scope,
+      filter,
+      selected,
+      query,
+      sort,
+      descending,
+      table.grouped,
+    );
+    if (_visible != null && key == _viewKey) return _visible!;
+    _viewKey = key;
+    _visible = null;
+    return _visible = List.unmodifiable(filteredSongs());
+  }
+
+  // 对查询词只标准化一次，后续输入复用歌曲的搜索文本。
+  List<Track> filteredSongs() {
+    final needle = keyOf(query);
     final result = <Track>[];
     final rule = selected;
     final source = view == CollectionView.playlist
@@ -471,10 +510,13 @@ class LibraryModel extends ChangeNotifier {
           filter != '专辑 · ${track.album}' &&
           !artistsOf(track.artist).contains(filter))
         continue;
-      if (query.isNotEmpty &&
-          !keyOf(
-            '${track.title} ${track.artist} ${track.album}',
-          ).contains(keyOf(query)))
+      if (needle.isNotEmpty &&
+          !_searchIndex
+              .putIfAbsent(
+                track,
+                () => keyOf('${track.title} ${track.artist} ${track.album}'),
+              )
+              .contains(needle))
         continue;
       result.add(track);
     }
@@ -531,6 +573,9 @@ class LibraryModel extends ChangeNotifier {
       item.lastPlayed = now;
       if (result.increment) item.plays++;
     }
+    if (view == CollectionView.recent ||
+        const {'播放次数', '累计时长', '最近播放'}.contains(sort))
+      _visible = null;
     dirty = true;
     if (result.increment) {
       flush();
@@ -933,6 +978,7 @@ class LibraryModel extends ChangeNotifier {
       final updated = store!.track(track.id);
       catalog!.tracks[index] = updated;
       tracksById[track.id] = updated;
+      invalidateLibrary();
       if (monitor.busy) recentEdits[track.id] = updated;
       if (current?.id == track.id) {
         current = updated;
@@ -1005,6 +1051,7 @@ class LibraryModel extends ChangeNotifier {
         bind: songs.length == 1,
         written: write,
       );
+      invalidateLibrary();
       final ids = songs.map(idOf).toSet();
       final tracks = catalog!.tracks;
       for (int i = 0; i < tracks.length; i++) {

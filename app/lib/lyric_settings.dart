@@ -79,9 +79,15 @@ class LyricStore {
     final row = db
         .select('SELECT settings FROM lyric_settings WHERE id=1')
         .firstOrNull;
-    return row == null
-        ? LyricSettings()
-        : LyricSettings.restore(jsonDecode(row['settings']));
+    if (row == null) return LyricSettings();
+    // 旧版缺少字段或设置未写完整时仅回退歌词样式，保留单曲偏移和数据库原文。
+    try {
+      return LyricSettings.restore(jsonDecode(row['settings']));
+    } on FormatException {
+      return LyricSettings();
+    } on TypeError {
+      return LyricSettings();
+    }
   }
 
   // 拖动结束和外观变动时更新单例配置，不写入源歌词。

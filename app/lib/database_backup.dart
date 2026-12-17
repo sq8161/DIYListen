@@ -58,7 +58,7 @@ class DatabaseBackups {
   }
 
   // SQLite负责生成一致快照，避免直接复制仍有事务的数据库主文件。
-  File create({bool automatic = false}) {
+  File create({bool automatic = false, bool daily = false}) {
     final folder = directory..createSync(recursive: true);
     final stamp = DateTime.now()
         .toIso8601String()
@@ -66,7 +66,11 @@ class DatabaseBackups {
         .replaceFirst('T', '_');
     final target = path.join(
       folder.path,
-      '${stamp}_${automatic ? '恢复前' : '手动'}.sqlite3',
+      '${stamp}_${daily
+          ? '启动'
+          : automatic
+          ? '恢复前'
+          : '手动'}.sqlite3',
     );
     final partial = File('$target.part');
     partial.createSync(exclusive: true);
@@ -176,5 +180,33 @@ class DatabaseBackups {
       db.execute('DETACH DATABASE snapshot');
     }
     return safety;
+  }
+}
+
+// 后台保留每日首份启动快照。最多新增七份，不自动删除任何已有文件。
+String? protectStartup(String root) {
+  if (!File(path.join(root, 'DIYListen.sqlite3')).existsSync()) return null;
+  try {
+    final store = LibraryStore(root);
+    try {
+      final backups = DatabaseBackups(root, store.db);
+      final date = DateTime.now().toIso8601String().split('T').first;
+      final snapshots = backups
+          .list()
+          .where((file) => file.path.endsWith('_启动.sqlite3'))
+          .toList();
+      if (snapshots.length >= 7 ||
+          snapshots.any((file) => path.basename(file.path).startsWith(date)))
+        return null;
+      if (store.db.select('SELECT 1 FROM media LIMIT 1').isEmpty) return null;
+      if (store.db.select('PRAGMA quick_check').single.values.first != 'ok')
+        return '数据库检查异常，请使用已验证的备份。';
+      backups.create(daily: true);
+      return null;
+    } finally {
+      store.close();
+    }
+  } catch (error) {
+    return '启动快照未完成：$error';
   }
 }
