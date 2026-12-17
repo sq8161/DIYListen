@@ -1,12 +1,13 @@
 // 文件名：desktop_lyrics.cpp。功能：管理Windows桌面歌词。用途：独立置顶、锁定穿透、拖动定位和显示器切换。
 #include "desktop_lyrics.h"
+#include <windowsx.h>
 #include <algorithm>
 #include <cstdint>
 #include <vector>
 
 // 让Windows只负责窗口合成，文字排版、时间计算和颜色均使用Flutter的同一实现。
-DesktopLyrics::DesktopLyrics(flutter::BinaryMessenger* messenger)
-    : channel_(messenger, "diylisten/desktop_lyrics",
+DesktopLyrics::DesktopLyrics(flutter::BinaryMessenger* messenger, HWND main_window)
+    : main_window_(main_window), channel_(messenger, "diylisten/desktop_lyrics",
                &flutter::StandardMethodCodec::GetInstance()) {
   const auto instance = GetModuleHandle(nullptr);
   WNDCLASSW type{};
@@ -26,6 +27,7 @@ DesktopLyrics::DesktopLyrics(flutter::BinaryMessenger* messenger)
       return;
     }
     if (call.method_name() == "hide") {
+      FinishResize();
       ShowWindow(window_, SW_HIDE);
       result->Success();
       return;
@@ -35,13 +37,17 @@ DesktopLyrics::DesktopLyrics(flutter::BinaryMessenger* messenger)
       result->Error("arguments", "桌面歌词参数无效");
       return;
     }
-    if (call.method_name() == "configure" && args->size() == 5) {
-      // 统一使用Flutter计算的逻辑高度，限制异常参数以保护图层缓冲区。
+    if (call.method_name() == "configure" && args->size() == 6) {
+      // 统一使用Flutter计算的逻辑尺寸，限制异常参数以保护图层缓冲区。
       const auto* height = std::get_if<int>(&args->at(4));
-      if (!height || *height < 80 || *height > 240) {
-        result->Error("height", "桌面歌词高度无效");
+      const auto* width = std::get_if<int>(&args->at(5));
+      if (!height || *height < 90 || *height > 360 ||
+          !width || *width < 280 || *width > 2000) {
+        result->Error("size", "桌面歌词尺寸无效");
         return;
       }
+      FinishResize();
+      logical_width_ = *width;
       logical_height_ = *height;
       locked_ = std::get<bool>((*args)[0]);
       const auto style = GetWindowLongPtr(window_, GWL_EXSTYLE);
@@ -90,7 +96,7 @@ void DesktopLyrics::Place(bool reset) {
   RECT bounds{};
   GetWindowRect(window_, &bounds);
   const int dpi = static_cast<int>(GetDpiForWindow(window_));
-  const LONG width = std::min(work.right - work.left, static_cast<LONG>(MulDiv(860, dpi, 96)));
+  const LONG width = std::min(work.right - work.left, static_cast<LONG>(MulDiv(logical_width_, dpi, 96)));
   const LONG height = std::min(work.bottom - work.top, static_cast<LONG>(MulDiv(logical_height_, dpi, 96)));
   const LONG x = reset ? (work.left + work.right - width) / 2 : bounds.left;
   const LONG y = reset ? work.bottom - height - MulDiv(48, dpi, 96) : bounds.top;
@@ -104,8 +110,12 @@ bool DesktopLyrics::Present(const List& frame) {
   const int width = std::get<int>(frame[0]);
   const int height = std::get<int>(frame[1]);
   const auto& rgba = std::get<std::vector<uint8_t>>(frame[2]);
-  if (width < 1 || width > 8192 || height < 1 || height > 1080 ||
+  if (width < 1 || width > 8192 || height < 1 || height > 1440 ||
       rgba.size() != static_cast<size_t>(width * height * 4)) return false;
+  // UpdateLayeredWindow会同步改变窗口尺寸。丢弃缩放前发出的旧帧，防止边框回跳。
+  RECT bounds{};
+  GetWindowRect(window_, &bounds);
+  if (width != bounds.right - bounds.left || height != bounds.bottom - bounds.top) return true;
   BITMAPINFO bitmap{};
   bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   bitmap.bmiHeader.biWidth = width;
@@ -140,6 +150,65 @@ bool DesktopLyrics::Present(const List& frame) {
   return shown != FALSE;
 }
 
+// 边框按逻辑像素划分，四角扩大命中区，负坐标显示器也使用有符号坐标。
+LRESULT DesktopLyrics::HitTest(POINT point) const {
+  if (locked_) return HTTRANSPARENT;
+  RECT bounds{};
+  GetWindowRect(window_, &bounds);
+  const int dpi = static_cast<int>(GetDpiForWindow(window_));
+  const int edge = MulDiv(11, dpi, 96);
+  const int corner = MulDiv(23, dpi, 96);
+  const LONG left = point.x - bounds.left, right = bounds.right - point.x;
+  const LONG top = point.y - bounds.top, bottom = bounds.bottom - point.y;
+  if (left < corner && top < corner) return HTTOPLEFT;
+  if (right <= corner && top < corner) return HTTOPRIGHT;
+  if (left < corner && bottom <= corner) return HTBOTTOMLEFT;
+  if (right <= corner && bottom <= corner) return HTBOTTOMRIGHT;
+  if (left < edge) return HTLEFT;
+  if (right <= edge) return HTRIGHT;
+  if (top < edge) return HTTOP;
+  if (bottom <= edge) return HTBOTTOM;
+  return HTCAPTION;
+}
+
+// 用按下位置计算总位移，避免异步重绘或到达尺寸上限后累积误差。
+void DesktopLyrics::Resize(POINT cursor) {
+  const int dpi = static_cast<int>(GetDpiForWindow(window_));
+  const LONG min_width = MulDiv(280, dpi, 96), max_width = MulDiv(2000, dpi, 96);
+  const LONG min_height = MulDiv(90, dpi, 96), max_height = MulDiv(360, dpi, 96);
+  const LONG dx = cursor.x - start_cursor_.x, dy = cursor.y - start_cursor_.y;
+  RECT bounds = start_bounds_;
+  const int edge = resize_edge_;
+  if (edge == HTLEFT || edge == HTTOPLEFT || edge == HTBOTTOMLEFT) {
+    bounds.left = std::clamp(bounds.left + dx, bounds.right - max_width, bounds.right - min_width);
+  } else if (edge == HTRIGHT || edge == HTTOPRIGHT || edge == HTBOTTOMRIGHT) {
+    bounds.right = std::clamp(bounds.right + dx, bounds.left + min_width, bounds.left + max_width);
+  }
+  if (edge == HTTOP || edge == HTTOPLEFT || edge == HTTOPRIGHT) {
+    bounds.top = std::clamp(bounds.top + dy, bounds.bottom - max_height, bounds.bottom - min_height);
+  } else if (edge == HTBOTTOM || edge == HTBOTTOMLEFT || edge == HTBOTTOMRIGHT) {
+    bounds.bottom = std::clamp(bounds.bottom + dy, bounds.top + min_height, bounds.top + max_height);
+  }
+  SetWindowPos(window_, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+               bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
+  channel_.InvokeMethod("sizing", std::make_unique<Value>(Metrics()));
+}
+
+// 捕获丢失和正常松手共用收尾，先清除标志以免释放捕获时重入。
+void DesktopLyrics::FinishResize() {
+  if (!resize_edge_) return;
+  resize_edge_ = 0;
+  if (GetCapture() == window_) ReleaseCapture();
+  RECT bounds{};
+  GetWindowRect(window_, &bounds);
+  if (EqualRect(&bounds, &start_bounds_)) return;
+  const int dpi = static_cast<int>(GetDpiForWindow(window_));
+  logical_width_ = std::clamp(MulDiv(bounds.right - bounds.left, 96, dpi), 280, 2000);
+  logical_height_ = std::clamp(MulDiv(bounds.bottom - bounds.top, 96, dpi), 90, 360);
+  Place(false);
+  channel_.InvokeMethod("resized", std::make_unique<Value>(Metrics()));
+}
+
 // 由系统标题栏机制处理拖动，锁定后再配合透明扩展样式跨进程穿透。
 LRESULT CALLBACK DesktopLyrics::WindowProc(HWND hwnd, UINT message, WPARAM key, LPARAM info) {
   if (message == WM_NCCREATE) {
@@ -150,7 +219,48 @@ LRESULT CALLBACK DesktopLyrics::WindowProc(HWND hwnd, UINT message, WPARAM key, 
   if (self && self->window_) {
     switch (message) {
       case WM_NCHITTEST:
-        return self->locked_ ? HTTRANSPARENT : HTCAPTION;
+        return self->HitTest({GET_X_LPARAM(info), GET_Y_LPARAM(info)});
+      case WM_SETCURSOR: {
+        const int hit = LOWORD(info);
+        if (hit < HTLEFT || hit > HTBOTTOMRIGHT) break;
+        const auto cursor = hit == HTLEFT || hit == HTRIGHT ? IDC_SIZEWE :
+            hit == HTTOP || hit == HTBOTTOM ? IDC_SIZENS :
+            hit == HTTOPLEFT || hit == HTBOTTOMRIGHT ? IDC_SIZENWSE : IDC_SIZENESW;
+        SetCursor(LoadCursor(nullptr, cursor));
+        return TRUE;
+      }
+      case WM_NCRBUTTONDOWN:
+        return 0;
+      case WM_NCRBUTTONUP:
+      case WM_RBUTTONUP:
+        if (!self->locked_ && !self->resize_edge_) {
+          const HWND main = self->main_window_;
+          ShowWindow(main, IsIconic(main) ? SW_RESTORE : SW_SHOW);
+          SetForegroundWindow(main);
+          self->channel_.InvokeMethod("edit", nullptr);
+        }
+        return 0;
+      case WM_NCLBUTTONDOWN:
+        if (self->locked_) return 0;
+        if (key < HTLEFT || key > HTBOTTOMRIGHT) break;
+        self->resize_edge_ = static_cast<int>(key);
+        self->start_cursor_ = {GET_X_LPARAM(info), GET_Y_LPARAM(info)};
+        GetWindowRect(hwnd, &self->start_bounds_);
+        SetCapture(hwnd);
+        return 0;
+      case WM_MOUSEMOVE:
+        if (self->resize_edge_) {
+          POINT cursor{GET_X_LPARAM(info), GET_Y_LPARAM(info)};
+          ClientToScreen(hwnd, &cursor);
+          self->Resize(cursor);
+          return 0;
+        }
+        break;
+      case WM_LBUTTONUP:
+      case WM_CANCELMODE:
+      case WM_CAPTURECHANGED:
+        self->FinishResize();
+        break;
       case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
       case WM_NCLBUTTONDBLCLK:
@@ -163,7 +273,7 @@ LRESULT CALLBACK DesktopLyrics::WindowProc(HWND hwnd, UINT message, WPARAM key, 
       case WM_DISPLAYCHANGE:
       case WM_DPICHANGED:
         if (message == WM_EXITSIZEMOVE) self->moving_ = false;
-        if (!self->moving_) {
+        if (!self->moving_ && !self->resize_edge_) {
           self->Place(false);
           self->channel_.InvokeMethod("moved", std::make_unique<Value>(self->Metrics()));
         }

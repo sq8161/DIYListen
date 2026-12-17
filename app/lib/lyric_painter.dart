@@ -124,12 +124,13 @@ class DesktopTextPainter extends CustomPainter {
   final LyricPainter current;
   final LyricPainter? following;
 
-  // 实机悬浮层和设置预览使用相同的行距、对齐和缩放，下一句始终以未唱色显示。
+  // 实机悬浮层和设置预览使用相同的行距、对齐和缩放，两行独立着色。
   DesktopTextPainter(
     LyricSettings style,
     String text,
     double progress,
     String next,
+    double followingProgress,
   ) : current = LyricPainter(
         text,
         progress,
@@ -144,7 +145,7 @@ class DesktopTextPainter extends CustomPainter {
           ? null
           : LyricPainter(
               next,
-              0,
+              followingProgress,
               style,
               style.size.toDouble(),
               stroke: style.stroke.toDouble(),
@@ -186,11 +187,17 @@ Future<Uint8List> desktopPixels(
   int height,
   double scale, {
   String following = '',
+  double followingProgress = 0,
 }) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)..scale(scale);
   final bounds = Size(width / scale, height / scale);
   if (!style.locked) {
+    // 分层窗口中完全透明的像素会穿透鼠标，给圆角和外边距保留最低非零透明度。
+    canvas.drawRect(
+      Offset.zero & bounds,
+      Paint()..color = const Color(0x01000000),
+    );
     final panel = RRect.fromRectAndRadius(
       (Offset.zero & bounds).deflate(4),
       const Radius.circular(18),
@@ -202,6 +209,18 @@ Future<Uint8List> desktopPixels(
         ..style = PaintingStyle.stroke
         ..color = const Color(0x55ffffff),
     );
+    // 右下角的短斜线提示可以拖动边框，锁定时随背景一起隐藏。
+    final corner = Offset(bounds.width - 11, bounds.height - 11);
+    final grip = Paint()
+      ..color = const Color(0x99ffffff)
+      ..strokeWidth = 1.5;
+    for (final length in [7.0, 13.0]) {
+      canvas.drawLine(
+        corner - Offset(length, 0),
+        corner - Offset(0, length),
+        grip,
+      );
+    }
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
@@ -225,6 +244,7 @@ Future<Uint8List> desktopPixels(
     text,
     progress,
     following,
+    followingProgress,
   ).paint(canvas, Size(bounds.width - 36, bounds.height - top - 6));
   canvas.restore();
   final picture = recorder.endRecording();

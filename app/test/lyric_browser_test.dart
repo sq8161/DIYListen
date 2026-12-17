@@ -25,6 +25,9 @@ void main() {
   testWidgets('点击只预选，换歌、校准与重新绑定不会遗留确认动作', replaceLyrics);
   testWidgets('时间标记空行不可选，首尾越界安全', emptyAndEdges);
   test('前奏、间奏及末尾的预读跳过空行且不重复首句', followingLine);
+  test('奇偶句固定行位，轮流提前替换并独立高亮', alternatingRows);
+  test('快歌半句预告、跳转回退与单句回退', shortIntervals);
+  test('手动尺寸随项目恢复，旧项目继续使用自动高度', savedBounds);
   test('旧项目默认单行，新增布局持久化且不破坏原样式', layoutSettings);
   test('像素验证双行居中、上左下右及末句无残留', doublePixels);
 }
@@ -151,14 +154,91 @@ Future<void> emptyAndEdges(WidgetTester tester) async {
   expect(find.byIcon(Icons.check_rounded), findsNothing);
 }
 
-// 不使用歌词文本反查索引，重复副歌按时间顺序预读。
+// 用与控制器相同的校准时间取样，允许无序跳转检验状态是否依赖上一帧。
+DesktopRows sampleRows(
+  DesktopTimeline timeline,
+  int position, {
+  int delay = 0,
+}) => timeline.rows(
+  position - delay,
+  lyricFrame(timeline.source, position, delay),
+  fallback: '曲名',
+);
+
+// 间奏结束前仅更换空闲行，空白时间标记不参与奇偶编号，重复文字按时间区分。
 void followingLine() {
-  final lines = parseLrc('[00:01]甲\n[00:02]\n[00:03]乙\n[00:04]甲');
-  expect(nextLyric(lines, -1), '乙');
-  expect(nextLyric(lines, 0), '乙');
-  expect(nextLyric(lines, 2), '甲');
-  expect(nextLyric(lines, 3), isEmpty);
-  expect(nextLyric([], -1), isEmpty);
+  final timeline = DesktopTimeline(
+    parseLrc('[00:00]\n[00:01]甲\n[00:02]\n[00:03]乙\n[00:04]\n[00:06]甲'),
+  );
+  expect(sampleRows(timeline, 0).top, (text: '甲', progress: 0.0));
+  expect(sampleRows(timeline, 0).bottom, (text: '乙', progress: 0.0));
+  expect(sampleRows(timeline, 2500).top.progress, 1.0);
+  expect(sampleRows(timeline, 4500).bottom.progress, 1.0);
+  expect(sampleRows(timeline, 4999).top.progress, 1.0);
+  expect(sampleRows(timeline, 5000).top.progress, 0.0);
+  expect(sampleRows(timeline, 6100).top.progress, greaterThan(0));
+  expect(sampleRows(DesktopTimeline([]), 0).top.text, '曲名');
+}
+
+// 两行同时存在，只有当前行逐字变化。下一行预告只替换已唱完的内容。
+void alternatingRows() {
+  final timeline = DesktopTimeline(
+    parseLrc('[00:01]一\n[00:05]二\n[00:09]三\n[00:13]四'),
+  );
+  expect(sampleRows(timeline, 3000), (
+    top: (text: '一', progress: .5),
+    bottom: (text: '二', progress: 0.0),
+  ));
+  expect(sampleRows(timeline, 7000), (
+    top: (text: '一', progress: 1.0),
+    bottom: (text: '二', progress: .5),
+  ));
+  expect(sampleRows(timeline, 7999).top.text, '一');
+  expect(sampleRows(timeline, 8000), (
+    top: (text: '三', progress: 0.0),
+    bottom: (text: '二', progress: .75),
+  ));
+  expect(sampleRows(timeline, 9000), (
+    top: (text: '三', progress: 0.0),
+    bottom: (text: '二', progress: 1.0),
+  ));
+  expect(sampleRows(timeline, 12000), (
+    top: (text: '三', progress: .75),
+    bottom: (text: '四', progress: 0.0),
+  ));
+  expect(sampleRows(timeline, 16000), (
+    top: (text: '三', progress: 1.0),
+    bottom: (text: '四', progress: .5),
+  ));
+  expect(sampleRows(timeline, 8200, delay: 300).top.text, '一');
+  expect(sampleRows(timeline, 7900, delay: -100).top.text, '三');
+}
+
+// 下一句间隔不足两秒时，当前句至少唱到一半才更换另一行。
+void shortIntervals() {
+  final timeline = DesktopTimeline(parseLrc('[00:00]甲\n[00:01]乙\n[00:01.40]丙'));
+  expect(sampleRows(timeline, 1200).top.text, '丙');
+  expect(sampleRows(timeline, 1199).top.text, '甲');
+  expect(sampleRows(timeline, 1200).bottom.progress, .5);
+  final only = DesktopTimeline([LyricLine(0, '独句')]);
+  expect(sampleRows(only, 2000).bottom.text, isEmpty);
+}
+
+// 不记录物理像素，避免跨显示器恢复后尺寸翻倍，拒绝异常大小。
+void savedBounds() {
+  final style = LyricSettings()
+    ..customWidth = 642
+    ..customHeight = 178;
+  final restored = LyricSettings.restore(style.toJson());
+  expect(restored.windowWidth, 642);
+  expect(restored.windowHeight, 178);
+  final old = style.toJson()
+    ..remove('width')
+    ..remove('height');
+  expect(LyricSettings.restore(old).windowWidth, 860);
+  expect(LyricSettings.restore(old).windowHeight, 106);
+  expect(LyricSettings.restore({...old, 'height': 1}).windowHeight, 90);
+  expect(LyricSettings.restore({...old, 'width': 9000}).windowWidth, 2000);
 }
 
 // 历史JSON缺少布局字段时必须保留原字号和锁定状态。
@@ -216,6 +296,30 @@ Future<void> doublePixels() async {
   );
   expect(midpoint(center, 600, 0, split), closeTo(300, 8));
   expect(midpoint(center, 600, split, height), closeTo(300, 8));
+  final lower = await desktopPixels(
+    style,
+    'ABC',
+    .5,
+    600,
+    height,
+    1,
+    following: 'DEF',
+    followingProgress: .75,
+  );
+  final boundary = split * 600 * 4;
+  expect(
+    lower.sublist(0, boundary),
+    orderedEquals(center.sublist(0, boundary)),
+  );
+  expect(
+    lower.sublist(boundary),
+    isNot(orderedEquals(center.sublist(boundary))),
+  );
+  expect(lower[3], 0);
+  style.locked = false;
+  final movable = await desktopPixels(style, 'ABC', 0, 600, height, 1);
+  expect(movable[3], greaterThan(0));
+  style.locked = true;
   style.layout = DesktopLayout.staggered;
   final sides = await desktopPixels(
     style,

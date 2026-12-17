@@ -7,7 +7,7 @@
 class DesktopLyrics {
  public:
   // 在主引擎建立后绑定消息通道，保持与播放窗口相同的生命周期。
-  explicit DesktopLyrics(flutter::BinaryMessenger* messenger);
+  explicit DesktopLyrics(flutter::BinaryMessenger* messenger, HWND main_window);
   // 在Flutter引擎退出前解绑回调并销毁悬浮窗。
   ~DesktopLyrics();
 
@@ -22,7 +22,18 @@ class DesktopLyrics {
   List Metrics() const;
   // 把Flutter预乘透明度的RGBA图像转成Windows分层窗口所需的BGRA。
   bool Present(const List& frame);
+  // 区分内容、边框和四角，以鼠标按下时的屏幕坐标确定固定对边。
+  LRESULT HitTest(POINT point) const;
+  // 分层工具窗没有系统边框，捕获鼠标后自行约束每一条边。
+  void Resize(POINT cursor);
+  // 结束拖动时释放捕获，写回最终尺寸并重新校正屏幕边界。
+  void FinishResize();
+  HWND main_window_;
   HWND window_ = nullptr;
+  int logical_width_ = 860;
+  int resize_edge_ = 0;
+  RECT start_bounds_{};
+  POINT start_cursor_{};
   bool locked_ = false;
   bool moving_ = false;
   int logical_height_ = 106;

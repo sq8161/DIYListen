@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'lyric_controller.dart';
 import 'lyric_painter.dart';
 import 'lyric_settings.dart';
-import 'lyrics.dart';
 
 // 提供快捷锁定入口和完整设置面板，穿透状态无需点到桌面歌词即可解锁。
 class LyricButtons extends StatelessWidget {
@@ -38,10 +37,7 @@ class LyricButtons extends StatelessWidget {
                   ? Theme.of(context).colorScheme.primary
                   : null,
             ),
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => LyricPanel(controller),
-            ),
+            onPressed: controller.openSettings,
           ),
         ],
       );
@@ -210,9 +206,7 @@ class LyricPanel extends StatelessWidget {
         listenable: controller,
         builder: (context, child) {
           final style = controller.style;
-          final frame = controller.frame;
-          final sample = frame.text;
-          final following = nextLyric(controller.model.lines, frame.index);
+          final rows = controller.desktopRows(preview: true);
           final model = controller.model;
           final value = controller.delay;
           return SingleChildScrollView(
@@ -227,6 +221,14 @@ class LyricPanel extends StatelessWidget {
                       child: Text(
                         '歌词设置',
                         style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    Tooltip(
+                      message: '重置外观、布局、大小和位置，保留开关、锁定状态和单曲校准',
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.restore, size: 18),
+                        label: const Text('恢复默认'),
+                        onPressed: controller.resetDefaults,
                       ),
                     ),
                     IconButton(
@@ -269,7 +271,7 @@ class LyricPanel extends StatelessWidget {
                       ? '开启后歌词会悬浮在其他窗口上方。'
                       : style.locked
                       ? '已锁定，鼠标可穿透。点击播放栏的锁图标解锁。'
-                      : '拖动悬浮歌词即可定位，锁定后鼠标可穿透。',
+                      : '右键打开设置，拖动卡片移动，拖动边框或四角调整大小。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
@@ -302,9 +304,10 @@ class LyricPanel extends StatelessWidget {
                     child: CustomPaint(
                       painter: DesktopTextPainter(
                         style,
-                        sample.trim().isEmpty ? '听见每一个音符' : sample,
-                        .54,
-                        following.isEmpty ? '下一句歌词将在这里显示' : following,
+                        rows.top.text,
+                        rows.top.progress,
+                        rows.bottom.text,
+                        rows.bottom.progress,
                       ),
                     ),
                   ),

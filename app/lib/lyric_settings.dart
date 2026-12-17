@@ -25,9 +25,16 @@ enum DesktopLayout {
 class LyricSettings {
   DesktopLayout layout = DesktopLayout.single;
 
+  // 仅用户拖动边框后才保存逻辑尺寸，避免仅移动窗口就失去随字号自动适配的能力。
+  int? customWidth, customHeight;
+  int get windowWidth => customWidth ?? 860;
+
   // 每行按字号、描边和行间留白预留空间，Windows与Flutter共用同一逻辑高度。
   int get windowHeight =>
-      layout == DesktopLayout.single ? 106 : (size * 1.3 + 14).ceil() * 2 + 30;
+      customHeight ??
+      (layout == DesktopLayout.single
+          ? 106
+          : (size * 1.3 + 14).ceil() * 2 + 30);
 
   String font = lyricFonts.first;
   int size = 38, sung = 0xff64e4bf, waiting = 0xffffffff;
@@ -53,6 +60,8 @@ class LyricSettings {
     waiting = saved['waiting'];
     enabled = saved['enabled'] == true;
     locked = saved['locked'] == true;
+    customWidth = (saved['width'] as int?)?.clamp(280, 2000);
+    customHeight = (saved['height'] as int?)?.clamp(90, 360);
     left = saved['left'];
     top = saved['top'];
   }
@@ -68,6 +77,8 @@ class LyricSettings {
     'stroke': stroke,
     'enabled': enabled,
     'locked': locked,
+    'width': customWidth,
+    'height': customHeight,
     'left': left,
     'top': top,
   };

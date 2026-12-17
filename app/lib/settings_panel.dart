@@ -5,7 +5,6 @@ import 'package:path/path.dart' as path;
 import 'database_backup.dart';
 import 'audio_panel.dart';
 import 'desktop_settings.dart';
-import 'lyric_panel.dart';
 import 'playback.dart';
 import 'release_center.dart';
 import 'transfer_panel.dart';
@@ -287,10 +286,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
           title: const Text('歌词与桌面歌词'),
           subtitle: const Text('字体、逐字高亮、时间校准与悬浮窗'),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => showDialog<void>(
-            context: context,
-            builder: (_) => LyricPanel(desktop.lyrics),
-          ),
+          onTap: desktop.lyrics.openSettings,
         ),
       ],
     );

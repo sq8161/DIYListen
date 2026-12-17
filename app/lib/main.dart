@@ -43,6 +43,8 @@ class ListenApp extends StatefulWidget {
 }
 
 class _ListenAppState extends State<ListenApp> {
+  final navigatorKey = GlobalKey<NavigatorState>();
+  bool editingLyrics = false;
   late final DesktopController desktop;
   late final LibraryModel model;
   late final LyricController lyricController;
@@ -93,11 +95,29 @@ class _ListenAppState extends State<ListenApp> {
   void initState() {
     super.initState();
     model = LibraryModel(widget.root);
-    lyricController = LyricController(model);
+    lyricController = LyricController(model, openSettings: showLyricsSettings);
     desktop = DesktopController(model, lyricController)..addListener(redraw);
     lifecycle = AppLifecycleListener(onExitRequested: saveBeforeExit);
     model.addListener(redraw);
     model.initialize();
+  }
+
+  // 右键与应用内入口共用根导航器，迷你模式先恢复窗口，重复右键只唤回当前面板。
+  Future<void> showLyricsSettings() async {
+    if (editingLyrics || !mounted) return;
+    editingLyrics = true;
+    try {
+      if (desktop.mode == WindowMode.mini)
+        await desktop.setMode(WindowMode.normal);
+      final overlay = navigatorKey.currentState?.overlay;
+      if (!mounted || overlay == null) return;
+      await showDialog<void>(
+        context: overlay.context,
+        builder: (_) => LyricPanel(lyricController),
+      );
+    } finally {
+      editingLyrics = false;
+    }
   }
 
   // Windows关闭窗口时先提交最后一次采样，避免依赖进程退出时的组件销毁顺序。
@@ -146,6 +166,7 @@ class _ListenAppState extends State<ListenApp> {
       surface: dark ? const Color(0xff15181f) : Colors.white,
     );
     return MaterialApp(
+      navigatorKey: navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'DIYListen',
       theme: ThemeData(

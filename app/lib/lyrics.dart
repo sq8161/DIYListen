@@ -130,13 +130,54 @@ LyricFrame lyricFrame(
   );
 }
 
-// 前奏已经以首句预告。双行预读从当前显示行之后开始，跳过空白时间标记。
-String nextLyric(List<LyricLine> lines, int index) {
-  final start = index < 0 ? 1 : index + 1;
-  for (int row = start; row < lines.length; row++) {
-    if (lines[row].text.trim().isNotEmpty) return lines[row].text;
+// 每个固定行位独立保存文字与着色进度，便于判断间奏时是否需要重绘。
+typedef DesktopRow = ({String text, double progress});
+typedef DesktopRows = ({DesktopRow top, DesktopRow bottom});
+
+class DesktopTimeline {
+  final List<LyricLine> source;
+  final List<LyricLine> sentences;
+
+  // 只在更换歌词时过滤空标记。原始时间轴仍用于逐字进度，避免间奏被算进演唱时长。
+  DesktopTimeline(this.source)
+    : sentences = source.where((line) => line.text.trim().isNotEmpty).toList();
+
+  // 直接按校准后的时间查找有效句序，跳转或重复副歌不依赖前一帧的显示状态。
+  DesktopRows rows(int adjustedMs, LyricFrame frame, {String fallback = ''}) {
+    const empty = (text: '', progress: 0.0);
+    if (sentences.isEmpty) {
+      return (top: (text: fallback, progress: 0.0), bottom: empty);
+    }
+    final index = currentLine(sentences, adjustedMs);
+    if (index < 0) {
+      return (
+        top: (text: sentences.first.text, progress: 0.0),
+        bottom: sentences.length > 1
+            ? (text: sentences[1].text, progress: 0.0)
+            : empty,
+      );
+    }
+    final current = sentences[index];
+    final active = (
+      text: current.text,
+      progress: frame.text.trim().isEmpty ? 1.0 : frame.progress,
+    );
+    // 首句直接配第二句。之后保留刚唱完的行，距下一句一秒才换字，
+    // 短句最多提前半个句间距，保证每次只替换空闲行。末句保留上一行。
+    DesktopRow other = index == 0
+        ? empty
+        : (text: sentences[index - 1].text, progress: 1.0);
+    if (index + 1 < sentences.length) {
+      final next = sentences[index + 1];
+      final lead = ((next.start - current.start) ~/ 2).clamp(0, 1000);
+      if (index == 0 || adjustedMs >= next.start - lead) {
+        other = (text: next.text, progress: 0.0);
+      }
+    }
+    return index.isEven
+        ? (top: active, bottom: other)
+        : (top: other, bottom: active);
   }
-  return '';
 }
 
 // 确认歌词时反向应用校准值，防止跳转后仍落在上一句。

@@ -2,7 +2,7 @@
 name: diylisten
 description: DIYListen本地音乐播放器
 publish_to: none
-version: 1.0.1+11
+version: 1.0.2+12
 environment:
   sdk: ^3.10.0
 dependencies:

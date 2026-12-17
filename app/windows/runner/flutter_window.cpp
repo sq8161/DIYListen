@@ -45,7 +45,7 @@ bool FlutterWindow::OnCreate() {
   shell_ = std::make_unique<DesktopShell>(GetHandle());
   BindDesktop();
   desktop_lyrics_ = std::make_unique<DesktopLyrics>(
-      flutter_controller_->engine()->messenger());
+      flutter_controller_->engine()->messenger(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

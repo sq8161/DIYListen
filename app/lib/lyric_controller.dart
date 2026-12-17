@@ -20,12 +20,14 @@ class LyricController extends ChangeNotifier {
   bool rendering = false, pending = false, disposed = false, ready = false;
   Timer? saveTimer;
   late final StreamSubscription<Duration> subscription;
-  LyricFrame? lastFrame;
-  List<LyricLine>? renderedLines;
+  DesktopRows? lastFrame;
+  DesktopTimeline? timeline;
+  final VoidCallback? openSettings;
+  int configuredWidth = 860;
   int configuredHeight = 106;
 
   // 订阅真实播放进度，播放页关闭或主窗口最小化时仍可独立更新桌面。
-  LyricController(this.model) {
+  LyricController(this.model, {this.openSettings}) {
     model.addListener(sync);
     if (Platform.isWindows) channel.setMethodCallHandler(handleNative);
     subscription = model.player.stream.position.listen((_) => render());
@@ -58,14 +60,53 @@ class LyricController extends ChangeNotifier {
 
   // 暂停跳转时，解码器可能回报略早于行首的帧时间。使用已确认的断点，
   // 播放恢复后再跟随真实时钟，保持首页、播放页和桌面指向同一句。
-  LyricFrame get frame => lyricFrame(
+  int get positionMs =>
+      model.opening || (!model.player.state.playing && !model.finished)
+      ? model.round.positionMs
+      : model.player.state.position.inMilliseconds;
+
+  // 主窗口保留原始行索引，便于浏览器定位带时间标签的空行。
+  LyricFrame get frame => frameAt(positionMs);
+
+  // 计算指定播放时间的高亮，加载新歌时忽略旧歌时长。
+  LyricFrame frameAt(int position) => lyricFrame(
     model.lines,
-    model.opening || (!model.player.state.playing && !model.finished)
-        ? model.round.positionMs
-        : model.player.state.position.inMilliseconds,
+    position,
     delay,
     durationMs: model.opening ? 0 : model.player.state.duration.inMilliseconds,
   );
+
+  // 两个行位共享同一次采样，避免在换句边界同时读到两次不同的播放时间。
+  DesktopRows desktopRows({bool preview = false}) {
+    final position = positionMs;
+    final lines = model.lines;
+    final active = frameAt(position);
+    final fallback = preview
+        ? '听见每一个音符'
+        : (model.current?.title ?? 'DIYListen');
+    if (style.layout == DesktopLayout.single) {
+      final blank = active.text.trim().isEmpty;
+      return (
+        top: (
+          text: blank ? fallback : active.text,
+          progress: preview
+              ? .54
+              : blank
+              ? 0.0
+              : active.progress,
+        ),
+        bottom: (text: '', progress: 0.0),
+      );
+    }
+    if (!identical(timeline?.source, lines)) timeline = DesktopTimeline(lines);
+    if (preview && timeline!.sentences.isEmpty) {
+      return (
+        top: (text: fallback, progress: .54),
+        bottom: (text: '下一句歌词将在这里显示', progress: 0.0),
+      );
+    }
+    return timeline!.rows(position - delay, active, fallback: fallback);
+  }
 
   // 用户每次调整100毫秒，立即刷新两处歌词，同时保留音频位置。
   void calibrate(int milliseconds) {
@@ -85,7 +126,10 @@ class LyricController extends ChangeNotifier {
   void changed({bool window = false}) {
     notifyListeners();
     saveTimer?.cancel();
-    if (window || (style.enabled && style.windowHeight != configuredHeight)) {
+    if (window ||
+        (style.enabled &&
+            (style.windowHeight != configuredHeight ||
+                style.windowWidth != configuredWidth))) {
       flush();
       unawaited(configure());
     } else {
@@ -132,6 +176,15 @@ class LyricController extends ChangeNotifier {
     changed(window: true);
   }
 
+  // 恢复外观和主屏默认位置，保留显示开关、锁定状态及每首歌独立的校准。
+  void resetDefaults() {
+    final previous = style;
+    style = LyricSettings()
+      ..enabled = previous.enabled
+      ..locked = previous.locked;
+    changed(window: true);
+  }
+
   // 将显示器物理坐标与DPI转换为绘制尺寸，支持负坐标和小屏幕。
   void metrics(List<dynamic> values) {
     style.left = values[0];
@@ -143,11 +196,31 @@ class LyricController extends ChangeNotifier {
     height = values[4] as int;
   }
 
-  // 原生拖动完成后写回位置，下一帧按新显示器的像素比例输出。
+  // 缩放过程中仅刷新画布，松手后才保存。跨屏移动不改变原本的逻辑大小。
   Future<void> handleNative(MethodCall call) async {
-    if (disposed || call.method != 'moved' || !style.enabled) return;
+    if (disposed || !style.enabled) return;
+    if (call.method == 'edit') {
+      if (!style.locked) openSettings?.call();
+      return;
+    }
+    if (call.method != 'moved' &&
+        call.method != 'sizing' &&
+        call.method != 'resized')
+      return;
+    if (!ready || (style.locked && call.method != 'moved')) return;
     metrics(call.arguments);
-    flush();
+    if (call.method == 'resized') {
+      style.customWidth = configuredWidth = (width / scale).round().clamp(
+        280,
+        2000,
+      );
+      style.customHeight = configuredHeight = (height / scale).round().clamp(
+        90,
+        360,
+      );
+      notifyListeners();
+    }
+    if (call.method != 'sizing') flush();
     render(force: true);
   }
 
@@ -161,6 +234,7 @@ class LyricController extends ChangeNotifier {
         await channel.invokeMethod<void>('hide');
         return;
       }
+      configuredWidth = style.windowWidth;
       configuredHeight = style.windowHeight;
       final values = await channel.invokeListMethod<int>('configure', [
         style.locked,
@@ -168,6 +242,7 @@ class LyricController extends ChangeNotifier {
         style.left ?? 0,
         style.top ?? 0,
         configuredHeight,
+        configuredWidth,
       ]);
       if (disposed || revision != ticket) return;
       metrics(values!);
@@ -196,28 +271,22 @@ class LyricController extends ChangeNotifier {
       pending = true;
       return;
     }
-    final next = frame;
-    // 同一句的下一行也可能因重新绑定而变化，不能只比较当前帧。
-    if (lastFrame == next && identical(renderedLines, model.lines)) return;
-    renderedLines = model.lines;
+    final next = desktopRows();
+    if (lastFrame == next) return;
     lastFrame = next;
     final ticket = revision;
     rendering = true;
     try {
-      final label = next.text.trim().isEmpty
-          ? (model.current?.title ?? 'DIYListen')
-          : next.text;
       final w = width, h = height;
       final bytes = await desktopPixels(
         style,
-        label,
-        next.text.trim().isEmpty ? 0 : next.progress,
+        next.top.text,
+        next.top.progress,
         w,
         h,
         scale,
-        following: style.layout == DesktopLayout.single
-            ? ''
-            : nextLyric(model.lines, next.index),
+        following: next.bottom.text,
+        followingProgress: next.bottom.progress,
       );
       if (!disposed && ready && ticket == revision && lastFrame == next) {
         await channel.invokeMethod<void>('frame', [w, h, bytes]);
