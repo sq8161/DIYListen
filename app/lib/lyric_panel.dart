@@ -1,5 +1,5 @@
 // 文件名：lyric_panel.dart。功能：提供歌词设置、即时预览与逐行跳转。用途：在曲库及播放页共享桌面歌词控制。
-import 'dart:math' as math;
+import 'lyric_browser.dart';
 import 'package:material_ui/material_ui.dart';
 import 'lyric_controller.dart';
 import 'lyric_painter.dart';
@@ -210,7 +210,9 @@ class LyricPanel extends StatelessWidget {
         listenable: controller,
         builder: (context, child) {
           final style = controller.style;
-          final sample = controller.frame.text;
+          final frame = controller.frame;
+          final sample = frame.text;
+          final following = nextLyric(controller.model.lines, frame.index);
           final model = controller.model;
           final value = controller.delay;
           return SingleChildScrollView(
@@ -271,8 +273,25 @@ class LyricPanel extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final layout in DesktopLayout.values)
+                      ChoiceChip(
+                        selected: style.layout == layout,
+                        label: Text(layout.label),
+                        onSelected: (_) {
+                          if (style.layout == layout) return;
+                          style.layout = layout;
+                          controller.changed(window: true);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
                 Container(
-                  height: 82,
+                  height: style.layout == DesktopLayout.single ? 82 : 126,
                   decoration: BoxDecoration(
                     color: const Color(0xff171c25),
                     borderRadius: BorderRadius.circular(14),
@@ -281,12 +300,11 @@ class LyricPanel extends StatelessWidget {
                   child: Opacity(
                     opacity: style.opacity / 100,
                     child: CustomPaint(
-                      painter: LyricPainter(
+                      painter: DesktopTextPainter(
+                        style,
                         sample.trim().isEmpty ? '听见每一个音符' : sample,
                         .54,
-                        style,
-                        style.size.toDouble(),
-                        stroke: style.stroke.toDouble(),
+                        following.isEmpty ? '下一句歌词将在这里显示' : following,
                       ),
                     ),
                   ),
@@ -389,7 +407,7 @@ class SyncedLyrics extends StatelessWidget {
   // 当前歌曲由模型提供，两处视图不会各自启动计时器。
   const SyncedLyrics(this.controller, {super.key, required this.expanded});
 
-  // 正在演唱的行使用连续裁切，其他行保留上下文并允许点击跳转。
+  // 播放时间只驱动高亮，切歌或外部跳转后销毁旧预览，防止跨曲确认。
   @override
   Widget build(BuildContext context) {
     final model = controller.model;
@@ -405,73 +423,21 @@ class SyncedLyrics extends StatelessWidget {
                 '歌词 · ${model.current?.lyric(model.catalog!.lyrics).reason ?? '暂无歌曲'}',
               ),
             );
-          final frame = controller.frame;
-          final index = math.max(0, frame.index);
-          final style = controller.style;
-          final theme = Theme.of(context);
-          final size = style.size * (expanded ? 0.60 : 0.40);
-          final light = theme.brightness == Brightness.light;
-          // 浅色背景对浅色歌词增加细描边，避免白色未唱文字与背景混在一起。
-          final outline = light && Color(style.waiting).computeLuminance() > .62
-              ? 1.5
-              : 0.0;
-          return LayoutBuilder(
-            builder: (context, bounds) {
-              final height = size * 1.45 + 10;
-              final radius = math.min(
-                expanded ? 5 : 2,
-                math.max(0, (bounds.maxHeight / height - 1) ~/ 2),
-              );
-              return Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (
-                      int i = math.max(0, index - radius);
-                      i <= math.min(index + radius, lines.length - 1);
-                      i++
-                    )
-                      InkWell(
-                        onTap: () => model.seek(
-                          lyricPosition(lines[i], controller.delay),
-                        ),
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          height: math.min(height, bounds.maxHeight),
-                          width: double.infinity,
-                          child: i == index
-                              ? Semantics(
-                                  label: lines[i].text,
-                                  child: CustomPaint(
-                                    painter: LyricPainter(
-                                      lines[i].text,
-                                      frame.progress,
-                                      style,
-                                      size,
-                                      stroke: outline,
-                                    ),
-                                  ),
-                                )
-                              : Center(
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      lines[i].text,
-                                      maxLines: 1,
-                                      style: TextStyle(
-                                        fontFamily: style.font,
-                                        fontSize: size * .92,
-                                        color: theme.colorScheme.onSurface
-                                            .withAlpha(155),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
+          final request = model.request;
+          final seek = model.seekTicket;
+          return LyricBrowser(
+            key: ValueKey((request, seek)),
+            lines: lines,
+            expanded: expanded,
+            frame: controller.frame,
+            style: controller.style,
+            delay: controller.delay,
+            onConfirm: (position) {
+              if (request == model.request &&
+                  seek == model.seekTicket &&
+                  identical(lines, model.lines)) {
+                model.seek(position);
+              }
             },
           );
         },

@@ -9,6 +9,7 @@ class LyricPainter extends CustomPainter {
   final String text, font;
   final double progress, size, stroke;
   final Color sung, waiting;
+  final TextAlign alignment;
   // 拷贝本帧样式值，避免外部修改设置后旧画笔与新画笔相同。
   LyricPainter(
     this.text,
@@ -16,6 +17,7 @@ class LyricPainter extends CustomPainter {
     LyricSettings style,
     this.size, {
     this.stroke = 0,
+    this.alignment = TextAlign.center,
     Color? pending,
     Color? active,
   }) : font = style.font,
@@ -67,10 +69,14 @@ class LyricPainter extends CustomPainter {
       ),
     );
     canvas.save();
-    canvas.translate(
-      (bounds.width - base.width * scale) / 2,
-      (bounds.height - base.height * scale) / 2,
-    );
+    // 左右对齐也为描边预留空间，超长行仍按同一规则缩小。
+    final space = bounds.width - base.width * scale;
+    final inset = (stroke + 1) * scale;
+    canvas.translate(switch (alignment) {
+      TextAlign.left => inset,
+      TextAlign.right => space - inset,
+      _ => space / 2,
+    }, (bounds.height - base.height * scale) / 2);
     canvas.scale(scale);
     if (stroke > 0) {
       final outline = layout(
@@ -108,9 +114,67 @@ class LyricPainter extends CustomPainter {
       progress != old.progress ||
       size != old.size ||
       stroke != old.stroke ||
+      alignment != old.alignment ||
       sung != old.sung ||
       waiting != old.waiting ||
       font != old.font;
+}
+
+class DesktopTextPainter extends CustomPainter {
+  final LyricPainter current;
+  final LyricPainter? following;
+
+  // 实机悬浮层和设置预览使用相同的行距、对齐和缩放，下一句始终以未唱色显示。
+  DesktopTextPainter(
+    LyricSettings style,
+    String text,
+    double progress,
+    String next,
+  ) : current = LyricPainter(
+        text,
+        progress,
+        style,
+        style.size.toDouble(),
+        stroke: style.stroke.toDouble(),
+        alignment: style.layout == DesktopLayout.staggered
+            ? TextAlign.left
+            : TextAlign.center,
+      ),
+      following = style.layout == DesktopLayout.single
+          ? null
+          : LyricPainter(
+              next,
+              0,
+              style,
+              style.size.toDouble(),
+              stroke: style.stroke.toDouble(),
+              alignment: style.layout == DesktopLayout.staggered
+                  ? TextAlign.right
+                  : TextAlign.center,
+            );
+
+  // 末句没有预读内容时保留原来的行位，避免在最后一句突然上下跳动。
+  @override
+  void paint(Canvas canvas, Size bounds) {
+    if (following == null) {
+      current.paint(canvas, bounds);
+      return;
+    }
+    const gap = 4.0;
+    final row = Size(bounds.width, (bounds.height - gap) / 2);
+    current.paint(canvas, row);
+    canvas.save();
+    canvas.translate(0, row.height + gap);
+    following!.paint(canvas, row);
+    canvas.restore();
+  }
+
+  // 比较两行独立的样式快照，移动时间轴或切换布局后立即重绘。
+  @override
+  bool shouldRepaint(DesktopTextPainter old) =>
+      current.shouldRepaint(old.current) ||
+      (following == null) != (old.following == null) ||
+      (following != null && following!.shouldRepaint(old.following!));
 }
 
 // 输出预乘透明度的图层。解锁时显示拖动背景，锁定后只保留歌词文字。
@@ -120,8 +184,9 @@ Future<Uint8List> desktopPixels(
   double progress,
   int width,
   int height,
-  double scale,
-) async {
+  double scale, {
+  String following = '',
+}) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)..scale(scale);
   final bounds = Size(width / scale, height / scale);
@@ -153,14 +218,14 @@ Future<Uint8List> desktopPixels(
     Offset.zero & bounds,
     Paint()..color = Color.fromRGBO(255, 255, 255, style.opacity / 100),
   );
-  canvas.translate(18, 6);
-  LyricPainter(
+  final top = style.layout == DesktopLayout.single ? 6.0 : 20.0;
+  canvas.translate(18, top);
+  DesktopTextPainter(
+    style,
     text,
     progress,
-    style,
-    style.size.toDouble(),
-    stroke: style.stroke.toDouble(),
-  ).paint(canvas, Size(bounds.width - 36, bounds.height - 12));
+    following,
+  ).paint(canvas, Size(bounds.width - 36, bounds.height - top - 6));
   canvas.restore();
   final picture = recorder.endRecording();
   try {

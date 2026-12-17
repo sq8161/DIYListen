@@ -62,6 +62,7 @@ void checkSettings() {
   settings
     ..enabled = true
     ..locked = true
+    ..layout = DesktopLayout.staggered
     ..size = 48
     ..left = -1220
     ..top = 365
@@ -76,6 +77,7 @@ void checkSettings() {
   final reopened = LibraryStore(root.path);
   addTearDown(reopened.close);
   final saved = LyricStore(reopened.db);
+  expect(saved.read().layout, DesktopLayout.staggered);
   expect(saved.read().toJson(), settings.toJson());
   expect(saved.delayFor(1), 500);
   expect(saved.delayFor(2), -300);

@@ -18,12 +18,13 @@ class DesktopLyrics {
   static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM key, LPARAM info);
   // 以当前显示器工作区为界，防止断开显示器后窗口留在不可见区域。
   void Place(bool reset);
-  // 向Flutter返回位置、缩放比例和工作区宽度。
+  // 向Flutter返回位置、缩放比例和实际窗口尺寸。
   List Metrics() const;
   // 把Flutter预乘透明度的RGBA图像转成Windows分层窗口所需的BGRA。
   bool Present(const List& frame);
   HWND window_ = nullptr;
   bool locked_ = false;
   bool moving_ = false;
+  int logical_height_ = 106;
   flutter::MethodChannel<Value> channel_;
 };

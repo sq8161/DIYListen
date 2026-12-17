@@ -130,6 +130,15 @@ LyricFrame lyricFrame(
   );
 }
 
-// 点击歌词时反向应用校准值，防止跳转后仍落在上一句。
+// 前奏已经以首句预告。双行预读从当前显示行之后开始，跳过空白时间标记。
+String nextLyric(List<LyricLine> lines, int index) {
+  final start = index < 0 ? 1 : index + 1;
+  for (int row = start; row < lines.length; row++) {
+    if (lines[row].text.trim().isNotEmpty) return lines[row].text;
+  }
+  return '';
+}
+
+// 确认歌词时反向应用校准值，防止跳转后仍落在上一句。
 Duration lyricPosition(LyricLine line, int delayMs) =>
     Duration(milliseconds: (line.start + delayMs).clamp(0, 0x7fffffff));

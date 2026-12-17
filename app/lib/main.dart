@@ -483,6 +483,7 @@ class _ListenAppState extends State<ListenApp> {
                                   flex: 4,
                                   child: SyncedLyrics(
                                     lyricController,
+                                    key: ValueKey(showingStage),
                                     expanded: false,
                                   ),
                                 ),

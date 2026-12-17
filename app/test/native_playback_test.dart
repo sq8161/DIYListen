@@ -2,6 +2,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:diylisten/library_model.dart';
+import 'package:diylisten/lyric_controller.dart';
 import 'package:diylisten/playback.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart'
@@ -87,6 +88,9 @@ Future<void> playSilence(String backend) async {
   }
   writeSilence(File(path.join(root.path, 'music', 'A.wav')), 6);
   writeSilence(File(path.join(root.path, 'music', 'B.wav')), 3);
+  File(
+    path.join(root.path, 'lyric', 'A.lrc'),
+  ).writeAsStringSync('[00:00]起始句\n[00:01.90]暂停目标');
   var model = LibraryModel(root.path);
   try {
     await model.initialize();
@@ -96,6 +100,16 @@ Future<void> playSilence(String backend) async {
       '预载',
     );
     expect(model.player.state.playing, isFalse);
+    // 校验暂停时精确跳到行首，不允许因解码帧取整而显示前一句。
+    final lyrics = LyricController(model)..sync();
+    try {
+      await model.seek(const Duration(milliseconds: 1900));
+      expect(lyrics.frame.text, '暂停目标');
+      expect(lyrics.frame.progress, 0);
+      expect(model.player.state.playing, isFalse);
+    } finally {
+      lyrics.dispose();
+    }
     final first = model.visible.first;
     final second = model.visible.last;
     await model.setVolume(28, silence: true);

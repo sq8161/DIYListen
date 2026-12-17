@@ -35,7 +35,14 @@ DesktopLyrics::DesktopLyrics(flutter::BinaryMessenger* messenger)
       result->Error("arguments", "桌面歌词参数无效");
       return;
     }
-    if (call.method_name() == "configure" && args->size() == 4) {
+    if (call.method_name() == "configure" && args->size() == 5) {
+      // 统一使用Flutter计算的逻辑高度，限制异常参数以保护图层缓冲区。
+      const auto* height = std::get_if<int>(&args->at(4));
+      if (!height || *height < 80 || *height > 240) {
+        result->Error("height", "桌面歌词高度无效");
+        return;
+      }
+      logical_height_ = *height;
       locked_ = std::get<bool>((*args)[0]);
       const auto style = GetWindowLongPtr(window_, GWL_EXSTYLE);
       SetWindowLongPtr(window_, GWL_EXSTYLE, locked_ ? style | WS_EX_TRANSPARENT
@@ -66,12 +73,10 @@ DesktopLyrics::~DesktopLyrics() {
 DesktopLyrics::List DesktopLyrics::Metrics() const {
   RECT bounds{};
   GetWindowRect(window_, &bounds);
-  MONITORINFO monitor{};
-  monitor.cbSize = sizeof(monitor);
-  GetMonitorInfo(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor);
   return {Value(static_cast<int>(bounds.left)), Value(static_cast<int>(bounds.top)),
           Value(static_cast<int>(GetDpiForWindow(window_))),
-          Value(static_cast<int>(monitor.rcWork.right - monitor.rcWork.left))};
+          Value(static_cast<int>(bounds.right - bounds.left)),
+          Value(static_cast<int>(bounds.bottom - bounds.top))};
 }
 
 // 重置时回主屏底部，恢复和拖动结束时只做边界校正。
@@ -86,7 +91,7 @@ void DesktopLyrics::Place(bool reset) {
   GetWindowRect(window_, &bounds);
   const int dpi = static_cast<int>(GetDpiForWindow(window_));
   const LONG width = std::min(work.right - work.left, static_cast<LONG>(MulDiv(860, dpi, 96)));
-  const LONG height = std::min(work.bottom - work.top, static_cast<LONG>(MulDiv(106, dpi, 96)));
+  const LONG height = std::min(work.bottom - work.top, static_cast<LONG>(MulDiv(logical_height_, dpi, 96)));
   const LONG x = reset ? (work.left + work.right - width) / 2 : bounds.left;
   const LONG y = reset ? work.bottom - height - MulDiv(48, dpi, 96) : bounds.top;
   SetWindowPos(window_, HWND_TOPMOST, std::clamp(x, work.left, work.right - width),

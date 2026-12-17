@@ -1,7 +1,6 @@
 // 文件名：lyric_controller.dart。功能：同步播放时钟、歌词偏移和桌面图层。用途：保持主窗口与独立悬浮窗口的显示一致。
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'library_model.dart';
@@ -22,6 +21,8 @@ class LyricController extends ChangeNotifier {
   Timer? saveTimer;
   late final StreamSubscription<Duration> subscription;
   LyricFrame? lastFrame;
+  List<LyricLine>? renderedLines;
+  int configuredHeight = 106;
 
   // 订阅真实播放进度，播放页关闭或主窗口最小化时仍可独立更新桌面。
   LyricController(this.model) {
@@ -55,10 +56,11 @@ class LyricController extends ChangeNotifier {
     }
   }
 
-  // 打开音频时使用目标断点，避免短暂显示上一首的进度。
+  // 暂停跳转时，解码器可能回报略早于行首的帧时间。使用已确认的断点，
+  // 播放恢复后再跟随真实时钟，保持首页、播放页和桌面指向同一句。
   LyricFrame get frame => lyricFrame(
     model.lines,
-    model.opening
+    model.opening || (!model.player.state.playing && !model.finished)
         ? model.round.positionMs
         : model.player.state.position.inMilliseconds,
     delay,
@@ -83,7 +85,7 @@ class LyricController extends ChangeNotifier {
   void changed({bool window = false}) {
     notifyListeners();
     saveTimer?.cancel();
-    if (window) {
+    if (window || (style.enabled && style.windowHeight != configuredHeight)) {
       flush();
       unawaited(configure());
     } else {
@@ -136,8 +138,9 @@ class LyricController extends ChangeNotifier {
     style.top = values[1];
     scale = (values[2] as int) / 96;
     if (scale <= 0) scale = 1;
-    width = math.min((860 * scale).round(), values[3] as int);
-    height = (106 * scale).round();
+    // 使用Windows裁到工作区后的实际尺寸，防止合成时重新撑出屏幕。
+    width = values[3] as int;
+    height = values[4] as int;
   }
 
   // 原生拖动完成后写回位置，下一帧按新显示器的像素比例输出。
@@ -158,11 +161,13 @@ class LyricController extends ChangeNotifier {
         await channel.invokeMethod<void>('hide');
         return;
       }
+      configuredHeight = style.windowHeight;
       final values = await channel.invokeListMethod<int>('configure', [
         style.locked,
         style.left == null || style.top == null,
         style.left ?? 0,
         style.top ?? 0,
+        configuredHeight,
       ]);
       if (disposed || revision != ticket) return;
       metrics(values!);
@@ -192,7 +197,9 @@ class LyricController extends ChangeNotifier {
       return;
     }
     final next = frame;
-    if (lastFrame == next) return;
+    // 同一句的下一行也可能因重新绑定而变化，不能只比较当前帧。
+    if (lastFrame == next && identical(renderedLines, model.lines)) return;
+    renderedLines = model.lines;
     lastFrame = next;
     final ticket = revision;
     rendering = true;
@@ -208,6 +215,9 @@ class LyricController extends ChangeNotifier {
         w,
         h,
         scale,
+        following: style.layout == DesktopLayout.single
+            ? ''
+            : nextLyric(model.lines, next.index),
       );
       if (!disposed && ready && ticket == revision && lastFrame == next) {
         await channel.invokeMethod<void>('frame', [w, h, bytes]);

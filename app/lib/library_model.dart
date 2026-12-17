@@ -842,6 +842,8 @@ class LibraryModel extends ChangeNotifier {
       if (!closed && song == request && ticket == seekTicket) {
         round.resetPosition(target);
         persist();
+        // 暂停时可能不会再收到进度流事件，主动刷新已确认的歌词行。
+        if (!player.state.playing) notifyListeners();
       }
     } catch (error) {
       showError(error);

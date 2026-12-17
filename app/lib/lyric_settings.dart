@@ -12,7 +12,23 @@ const lyricFonts = [
 ];
 const fontLabels = ['微软雅黑', '黑体', '宋体', '楷体', '仿宋', 'Segoe UI'];
 
+enum DesktopLayout {
+  single('单行'),
+  center('双行居中'),
+  staggered('上左下右');
+
+  final String label;
+  // 选项显示中文，数据库保存稳定的枚举名，变更文案后仍可恢复。
+  const DesktopLayout(this.label);
+}
+
 class LyricSettings {
+  DesktopLayout layout = DesktopLayout.single;
+
+  // 每行按字号、描边和行间留白预留空间，Windows与Flutter共用同一逻辑高度。
+  int get windowHeight =>
+      layout == DesktopLayout.single ? 106 : (size * 1.3 + 14).ceil() * 2 + 30;
+
   String font = lyricFonts.first;
   int size = 38, sung = 0xff64e4bf, waiting = 0xffffffff;
   int opacity = 100, stroke = 3;
@@ -24,6 +40,11 @@ class LyricSettings {
 
   // 只接受已支持的字体和有效范围内的数值，避免来自其他屏幕的设置破坏布局。
   LyricSettings.restore(Map<String, dynamic> saved) {
+    layout =
+        DesktopLayout.values
+            .where((item) => item.name == saved['layout'])
+            .firstOrNull ??
+        DesktopLayout.single;
     if (lyricFonts.contains(saved['font'])) font = saved['font'];
     size = (saved['size'] as int).clamp(20, 64);
     opacity = (saved['opacity'] as int).clamp(30, 100);
@@ -38,6 +59,7 @@ class LyricSettings {
 
   // 外观跟随项目，单曲偏移单独按媒体主键保存。
   Map<String, dynamic> toJson() => {
+    'layout': layout.name,
     'font': font,
     'size': size,
     'sung': sung,
