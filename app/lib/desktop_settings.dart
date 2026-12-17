@@ -31,6 +31,7 @@ class DesktopSettings {
   int accent = 0, group = 0;
   double? left, right;
   bool remember = true;
+  bool followArtwork = false, closeToTray = false, mediaControls = true;
   List<int>? bounds;
 
   // 不强制固定宽度。首次打开以及双击复位后，侧栏随窗口宽度自适应。
@@ -56,6 +57,9 @@ class DesktopSettings {
         settings.left = width.clamp(184, 350).toDouble();
       if (saved['right'] case num width)
         settings.right = width.clamp(260, 480).toDouble();
+      settings.followArtwork = saved['followArtwork'] == true;
+      settings.closeToTray = saved['closeToTray'] == true;
+      settings.mediaControls = saved['mediaControls'] != false;
       settings.remember = saved['remember'] != false;
       if (settings.remember &&
           rect is List &&
@@ -94,6 +98,9 @@ class DesktopSettings {
   void save(Database db) {
     db.execute("INSERT OR REPLACE INTO view_settings VALUES('desktop',?)", [
       jsonEncode({
+        'followArtwork': followArtwork,
+        'closeToTray': closeToTray,
+        'mediaControls': mediaControls,
         'accent': accent,
         'group': group,
         'left': left,
@@ -105,6 +112,8 @@ class DesktopSettings {
   }
 }
 
+enum WindowMode { normal, fullscreen, mini }
+
 class DesktopController extends ChangeNotifier {
   final LibraryModel model;
   final LyricController lyrics;
@@ -113,6 +122,85 @@ class DesktopController extends ChangeNotifier {
   List<int> conflicts = [];
   bool loaded = false, closed = false;
   int revision = 0;
+  WindowMode mode = WindowMode.normal;
+  bool switching = false, mediaAvailable = true;
+  StreamSubscription<bool>? playback;
+  (bool, bool, String, String, String)? published;
+
+  // 合并重复的曲库通知，只有元数据或播放状态改变时才更新系统面板。
+  Future<void> publishMedia() async {
+    if (!loaded || closed || !Platform.isWindows) return;
+    final track = model.current;
+    final update = (
+      settings.mediaControls,
+      model.player.state.playing,
+      track == null
+          ? ''
+          : track.title.isEmpty
+          ? '未知歌曲'
+          : track.title,
+      track?.artist ?? '',
+      track?.album ?? '',
+    );
+    if (published == update) return;
+    published = update;
+    bool available;
+    try {
+      available =
+          await channel.invokeMethod<bool>('media', [
+            update.$1,
+            update.$2,
+            update.$3,
+            update.$4,
+            update.$5,
+          ]) ==
+          true;
+    } catch (_) {
+      available = false;
+    }
+    if (!closed && published == update && mediaAvailable != available) {
+      mediaAvailable = available;
+      notifyListeners();
+    }
+  }
+
+  // 图标必须先添加成功，才能把关闭按钮改成隐藏窗口。
+  Future<void> setTray(bool enabled) async {
+    if (!Platform.isWindows || closed) return;
+    try {
+      if (await channel.invokeMethod<bool>('tray', [enabled ? 1 : 0]) != true) {
+        throw StateError('通知区域不可用');
+      }
+      if (closed) return;
+      if (settings.closeToTray != enabled) {
+        settings.closeToTray = enabled;
+        save();
+      }
+    } catch (error) {
+      if (closed) return;
+      settings.closeToTray = false;
+      save();
+      model.showError('无法启用托盘：$error');
+    }
+  }
+
+  // 等待宿主完成尺寸切换再确认模式，快速重复点击不会覆盖普通窗口布局。
+  Future<void> setMode(WindowMode next) async {
+    if (!Platform.isWindows || closed || switching || next == mode) return;
+    switching = true;
+    try {
+      if (await channel.invokeMethod<bool>('mode', [next.index]) != true) {
+        throw StateError('当前屏幕不支持该模式');
+      }
+      mode = next;
+    } catch (error) {
+      if (!closed) model.showError('切换窗口失败：$error');
+    } finally {
+      switching = false;
+      if (!closed) notifyListeners();
+    }
+  }
+
   // 监听首次成功建库，之后切换智能库无需重新注册系统快捷键。
   DesktopController(this.model, this.lyrics) {
     model.addListener(load);
@@ -121,10 +209,17 @@ class DesktopController extends ChangeNotifier {
 
   // 启动时按项目恢复窗口，不在每次更新封面或评分时移动主窗口。
   void load() {
-    if (loaded || model.store == null) return;
+    if (loaded) {
+      unawaited(publishMedia());
+      return;
+    }
+    if (model.store == null) return;
     loaded = true;
     settings = DesktopSettings.load(model.store!.db);
     if (!Platform.isWindows) return;
+    playback = model.player.stream.playing.listen((_) => publishMedia());
+    unawaited(publishMedia());
+    unawaited(setTray(settings.closeToTray));
     unawaited(register());
     if (settings.bounds != null) {
       unawaited(
@@ -169,8 +264,9 @@ class DesktopController extends ChangeNotifier {
       return;
     }
     if (closed ||
-        call.method != 'shortcut' ||
-        settings.group == 0 ||
+        (call.method != 'mediaKey' &&
+            (call.method != 'shortcut' || settings.group == 0)) ||
+        model.restoring ||
         model.writing ||
         model.current == null)
       return;
@@ -187,6 +283,12 @@ class DesktopController extends ChangeNotifier {
         await model.setVolume(model.volume - 5);
       case 5:
         model.toggleMute();
+      case 7:
+      case 8:
+        // 播放与暂停是独立命令，重复收到相同按键不能反转状态。
+        if (model.player.state.playing != (call.arguments == 7)) {
+          await model.toggle();
+        }
       case 6:
         lyrics.toggleDesktop();
     }
@@ -214,6 +316,7 @@ class DesktopController extends ChangeNotifier {
     } catch (error) {
       model.showError('保存设置失败：$error');
     }
+    unawaited(publishMedia());
     if (keysChanged) {
       conflicts = [];
       unawaited(register());
@@ -226,6 +329,7 @@ class DesktopController extends ChangeNotifier {
   void dispose() {
     closed = true;
     model.removeListener(load);
+    playback?.cancel();
     if (Platform.isWindows) {
       channel.setMethodCallHandler(null);
       unawaited(channel.invokeMethod<void>('keys', [0]).catchError((_) {}));

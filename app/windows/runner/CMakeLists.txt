@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "desktop_shell.cpp"
   "desktop_lyrics.cpp"
   "flutter_window.cpp"
   "main.cpp"
@@ -37,7 +38,9 @@ target_compile_options(${BINARY_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "windowsapp.lib")
+# C++/WinRT需要标准异常支持，保持其余Flutter宿主的原有编译参数。
+set_source_files_properties(desktop_shell.cpp PROPERTIES COMPILE_OPTIONS "/U_HAS_EXCEPTIONS")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

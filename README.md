@@ -1,6 +1,6 @@
 # DIYListen
 
-DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.8.0，支持Windows桌面端。
+DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v0.9.0，支持Windows桌面端。
 
 ## 功能
 
@@ -9,6 +9,16 @@ DIYListen是一款使用Flutter开发的本地音乐播放器。当前版本为v
 - 使用SQLite保存媒体索引、手动绑定、属性修正和评分。监听目录变化并增量更新。
 - 根据歌名和歌手自动匹配LRC。支持行内时间标记和普通LRC的估算逐字高亮。
 - 封面依次按专辑名、歌名和歌手名匹配。右键歌曲可手动绑定歌词或封面。
+
+### v0.9.0曲库视图与Windows桌面控制
+
+- **列表、专辑和歌手**。在搜索框下方切换视图。封面墙沿用当前库、搜索条件与排序。专辑按名称归组，合唱归入每位歌手，缺失标签的歌曲仍可查看。点击卡片进入曲目列表，点击卡片上的播放按钮仅播放这一组。返回封面墙或改看其他库不会改变播放队列。
+- **封面取色**。在“设置中心”→“外观”开启“跟随歌曲封面取色”。支持外部图片和内嵌封面。无图、灰度图或解码失败时沿用手动主题色，直接点选固定颜色可关闭自动取色。歌词自定义颜色保持独立。
+- **全屏和迷你播放器**。按F11切换全屏播放，按Esc退出。点击右侧“正在播放”旁或放大播放页的迷你窗口图标，可切换到置顶小窗。拖动标题栏移动，点击还原按钮或按Esc恢复普通窗口。
+- **托盘**。在“设置中心”→“桌面集成”开启“关闭到系统托盘”。单击托盘图标恢复窗口，右键可控制播放或退出。默认关闭此选项，托盘图标创建失败时仍可正常退出。
+- **系统媒体控制**。默认向Windows媒体会话提供歌名、歌手、专辑和播放状态。系统选中DIYListen时可用多媒体键播放、暂停和切歌。可在“桌面集成”关闭该功能。全局组合键仍在“快捷键”页单独设置。
+
+从v0.8.0升级沿用版本5数据库，无需重新导入曲库。请先完全退出程序并备份数据库，再替换整个`Windows/`目录。若已开启托盘，请从托盘菜单退出。
 
 ### v0.8.0音乐收藏与统计
 
@@ -131,6 +141,8 @@ flutter build windows --release
 | `app/lib/lyric_controller.dart`、`app/lib/lyric_settings.dart` | 歌词同步、单曲校准、样式与位置保存 |
 | `app/lib/lyric_panel.dart`、`app/lib/lyric_painter.dart` | 歌词设置、逐字裁切及桌面绘制 |
 | `app/windows/runner/desktop_lyrics.cpp` | Windows分层窗口、锁定与拖动 |
+| `app/lib/music_wall.dart`、`app/lib/artwork_color.dart` | 分组浏览、封面缩略图取色 |
+| `app/windows/runner/desktop_shell.cpp` | 全屏、迷你窗口、系统托盘与Windows媒体会话 |
 | `app/lib/library_table.dart`、`app/lib/table_settings.dart` | 多选、列定制、专辑分组和资源检查 |
 | `app/lib/track_editor.dart`、`app/lib/tag_header.dart`、`app/lib/tag_write.dart` | 属性编辑、标签读写、备份与恢复 |
 | `app/lib/library_model.dart` | 曲库状态与原生播放器事件 |

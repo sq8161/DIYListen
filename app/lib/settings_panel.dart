@@ -27,6 +27,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
     desktop.model.root,
     desktop.model.store!.db,
   );
+  int section = 0;
   bool busy = false;
   String message = '';
   List<File> files = [];
@@ -127,6 +128,16 @@ class _SettingsPanelState extends State<SettingsPanel> {
           value: model.dark,
           onChanged: (_) => model.toggleTheme(),
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('跟随歌曲封面取色'),
+          subtitle: const Text('缺少封面或封面为灰度图时，使用下方主题色。'),
+          value: settings.followArtwork,
+          onChanged: (enabled) {
+            settings.followArtwork = enabled;
+            desktop.save();
+          },
+        ),
         const Text('主题色'),
         const SizedBox(height: 10),
         Wrap(
@@ -142,6 +153,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
                 selected: settings.accent == index,
                 onSelected: (_) {
                   settings.accent = index;
+                  settings.followArtwork = false;
                   desktop.save();
                 },
               ),
@@ -176,6 +188,46 @@ class _SettingsPanelState extends State<SettingsPanel> {
       ],
     );
   }
+
+  // 桌面集成可独立关闭，媒体会话不可用时提示用户保留前台按键。
+  Widget integration() => ListView(
+    children: [
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('关闭到系统托盘'),
+        subtitle: const Text('点击关闭按钮后继续播放。单击托盘图标恢复窗口，右键可控制播放或退出。'),
+        value: settings.closeToTray,
+        onChanged: desktop.setTray,
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Windows媒体控制'),
+        subtitle: Text(
+          desktop.mediaAvailable
+              ? '在系统媒体面板显示歌名、歌手和专辑，允许使用多媒体键。'
+              : '系统媒体会话不可用，可尝试窗口前台的多媒体键。',
+        ),
+        value: settings.mediaControls,
+        onChanged: (enabled) {
+          settings.mediaControls = enabled;
+          desktop.save();
+        },
+      ),
+      const Divider(),
+      const ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.fullscreen),
+        title: Text('全屏播放'),
+        subtitle: Text('按F11切换全屏，按Esc退出。'),
+      ),
+      const ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.picture_in_picture_alt_rounded),
+        title: Text('置顶迷你播放器'),
+        subtitle: Text('点击播放页的迷你窗口图标，拖动标题栏移动，按Esc还原。'),
+      ),
+    ],
+  );
 
   // 直接复用播放栏状态与歌词编辑器，关闭弹窗后无需再同步副本。
   Widget playback(BuildContext context) {
@@ -344,74 +396,114 @@ class _SettingsPanelState extends State<SettingsPanel> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([desktop, desktop.model]),
-    builder: (context, child) => PopScope(
-      canPop: !busy,
-      child: Dialog(
-        insetPadding: const EdgeInsets.all(22),
-        child: SizedBox(
-          width: 670,
-          height: 540,
-          child: DefaultTabController(
-            length: 4,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(26, 18, 26, 18),
-              child: Column(
-                children: [
-                  Row(
+    builder: (context, child) {
+      final colors = Theme.of(context).colorScheme;
+      final pages = [
+        ('外观', Icons.palette_outlined, appearance(context)),
+        ('播放与歌词', Icons.graphic_eq, playback(context)),
+        ('桌面集成', Icons.desktop_windows_outlined, integration()),
+        ('快捷键', Icons.keyboard_outlined, keys(context)),
+        ('备份与恢复', Icons.storage_rounded, database(context)),
+      ];
+      return PopScope(
+        canPop: !busy,
+        child: Dialog(
+          insetPadding: const EdgeInsets.all(18),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            width: 820,
+            height: 568,
+            child: Row(
+              children: [
+                Container(
+                  width: 166,
+                  color: colors.surfaceContainerHigh,
+                  child: ListView(
+                    padding: const EdgeInsets.all(12),
                     children: [
-                      const Expanded(
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(12, 12, 0, 24),
                         child: Text(
-                          '设置',
+                          '设置中心',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
-                            fontSize: 23,
+                            fontSize: 21,
                           ),
                         ),
                       ),
-                      const Text('DIYListen  v0.8.0'),
-                      const SizedBox(width: 14),
-                      IconButton(
-                        tooltip: '关闭设置',
-                        onPressed: busy ? null : () => Navigator.pop(context),
-                        icon: const Icon(Icons.close),
+                      for (final (index, page) in pages.indexed)
+                        ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          leading: Icon(page.$2, size: 19),
+                          minLeadingWidth: 18,
+                          horizontalTitleGap: 10,
+                          title: Text(page.$1),
+                          selected: section == index,
+                          selectedTileColor: colors.primaryContainer,
+                          onTap: busy
+                              ? null
+                              : () => setState(() => section = index),
+                        ),
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(12, 26, 0, 0),
+                        child: Text(
+                          'DIYListen v0.9.0',
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Expanded(
-                    child: AbsorbPointer(
-                      absorbing: busy,
-                      child: Column(
-                        children: [
-                          const TabBar(
-                            tabs: [
-                              Tab(text: '外观'),
-                              Tab(text: '播放与歌词'),
-                              Tab(text: '快捷键'),
-                              Tab(text: '备份与恢复'),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Expanded(
-                            child: TabBarView(
-                              children: [
-                                appearance(context),
-                                playback(context),
-                                keys(context),
-                                database(context),
-                              ],
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 16, 20, 20),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                pages[section].$1,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 19,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '关闭设置',
+                              onPressed: busy
+                                  ? null
+                                  : () => Navigator.pop(context),
+                              icon: const Icon(Icons.close),
+                            ),
+                          ],
+                        ),
+                        const Divider(),
+                        Expanded(
+                          child: AbsorbPointer(
+                            absorbing: busy,
+                            child: KeyedSubtree(
+                              key: ValueKey(section),
+                              child: pages[section].$3,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }

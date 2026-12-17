@@ -38,6 +38,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  shell_ = std::make_unique<DesktopShell>(GetHandle());
   BindDesktop();
   desktop_lyrics_ = std::make_unique<DesktopLyrics>(
       flutter_controller_->engine()->messenger());
@@ -58,6 +59,7 @@ bool FlutterWindow::OnCreate() {
 // 窗口关闭时释放子视图，避免继续向已释放的引擎传递消息。
 void FlutterWindow::OnDestroy() {
   ConfigureKeys(0);
+  shell_.reset();
   desktop_.reset();
   desktop_lyrics_.reset();
   if (flutter_controller_) {
@@ -72,13 +74,21 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (message == WM_GETMINMAXINFO) {
+  if (desktop_ && shell_) {
+    const int command = shell_->Handle(message, wparam, lparam);
+    if (command >= 0) {
+      desktop_->InvokeMethod("mediaKey", std::make_unique<Value>(command));
+      return 1;
+    }
+    if (command == DesktopShell::kHandled) return 0;
+  }
+  if (message == WM_GETMINMAXINFO && (!shell_ || shell_->mode() == 0)) {
     auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
     limits->ptMinTrackSize = {700, 540};
     return 0;
   }
   // 退出消息可能在引擎完成异步调用前销毁视图，窗口稳定后就保存普通矩形。
-  if (desktop_ && (message == WM_MOVE || message == WM_SIZE) && !IsIconic(hwnd)) {
+  if (desktop_ && shell_->mode() == 0 && (message == WM_MOVE || message == WM_SIZE) && !IsIconic(hwnd)) {
     SetTimer(hwnd, kPlacementTimer, 300, nullptr);
   }
   if (desktop_ && message == WM_TIMER && wparam == kPlacementTimer) {
@@ -138,9 +148,8 @@ FlutterWindow::List FlutterWindow::ConfigureKeys(int group) {
 
 // WINDOWPLACEMENT的普通矩形使用工作区坐标，保留该坐标系供系统原样还原。
 FlutterWindow::List FlutterWindow::Placement() {
-  WINDOWPLACEMENT placement{};
-  placement.length = sizeof(placement);
-  if (!GetWindowPlacement(GetHandle(), &placement)) return {};
+  const auto placement = shell_->Placement();
+  if (!placement.length) return {};
   const RECT& rect = placement.rcNormalPosition;
   const bool maximized = placement.showCmd == SW_SHOWMAXIMIZED ||
       (placement.showCmd == SW_SHOWMINIMIZED &&
@@ -178,7 +187,7 @@ void FlutterWindow::BindDesktop() {
   desktop_ = std::make_unique<flutter::MethodChannel<Value>>(
       flutter_controller_->engine()->messenger(), "diylisten/desktop",
       &flutter::StandardMethodCodec::GetInstance());
-  // 只提供快捷键分组与窗口位置操作，不向应用开放任意系统命令。
+  // 各分支先验证参数类型，只接受预定义的桌面操作。
   desktop_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "placement") {
       result->Success(Value(Placement()));
@@ -189,6 +198,20 @@ void FlutterWindow::BindDesktop() {
       result->Error("arguments", "缺少窗口参数");
       return;
     }
+    if (call.method_name() == "media" && args->size() == 5) {
+      const auto* enabled = std::get_if<bool>(&args->at(0));
+      const auto* playing = std::get_if<bool>(&args->at(1));
+      const auto* title = std::get_if<std::string>(&args->at(2));
+      const auto* artist = std::get_if<std::string>(&args->at(3));
+      const auto* album = std::get_if<std::string>(&args->at(4));
+      if (!enabled || !playing || !title || !artist || !album) {
+        result->Error("arguments", "无效媒体参数");
+        return;
+      }
+      result->Success(Value(shell_->UpdateMedia(*enabled, *playing, *title,
+                                                *artist, *album)));
+      return;
+    }
     for (const auto& item : *args) {
       const auto* number = std::get_if<int>(&item);
       if (!number || *number < -100000 || *number > 100000) {
@@ -196,7 +219,11 @@ void FlutterWindow::BindDesktop() {
         return;
       }
     }
-    if (call.method_name() == "keys" && args->size() == 1) {
+    if (call.method_name() == "mode" && args->size() == 1) {
+      result->Success(Value(shell_->SetMode(std::get<int>(args->front()))));
+    } else if (call.method_name() == "tray" && args->size() == 1) {
+      result->Success(Value(shell_->SetTray(std::get<int>(args->front()) == 1)));
+    } else if (call.method_name() == "keys" && args->size() == 1) {
       result->Success(Value(ConfigureKeys(std::get<int>(args->front()))));
     } else if (call.method_name() == "restore" && args->size() == 5) {
       RestorePlacement(*args);

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'catalog.dart';
+import 'music_wall.dart';
 import 'collections.dart';
 import 'collection_panel.dart';
 import 'library_model.dart';
@@ -26,6 +27,98 @@ class _LibraryTableState extends State<LibraryTable> {
   final vertical = ScrollController(), horizontal = ScrollController();
   final keyboard = FocusNode();
   int? anchor;
+  BrowseView view = BrowseView.list;
+  String? group;
+
+  // 返回分组时保留搜索和来源库，清空已不在当前视图中的多选状态。
+  void browse(BrowseView next, [String? name]) {
+    setState(() {
+      view = next;
+      group = name;
+      selected.clear();
+      anchor = null;
+    });
+  }
+
+  // 所有起播入口都冻结同一个可见子集，切回其他分组时继续沿用原队列。
+  void playTracks(List<Track> tracks, [Track? start]) {
+    if (tracks.isEmpty) return;
+    final song = start ?? tracks.first;
+    model.queue.replace(tracks.map(LibraryModel.idOf), song.id);
+    model.play(song);
+  }
+
+  // 列表与两种封面墙共享工具条，窄窗口仍为曲目数量保留空间。
+  Widget viewBar(int count) {
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        if (group != null) ...[
+          IconButton(
+            tooltip: '返回封面墙',
+            onPressed: () => browse(view),
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          Expanded(
+            child: Text(
+              groupTitle(group!, view),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ] else ...[
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: Row(
+                children: [
+                  for (final (target, icon, label) in const [
+                    (BrowseView.list, Icons.view_list_rounded, '列表'),
+                    (BrowseView.albums, Icons.album_outlined, '专辑'),
+                    (BrowseView.artists, Icons.people_outline_rounded, '歌手'),
+                  ])
+                    TextButton.icon(
+                      onPressed: () => browse(target),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        minimumSize: const Size(60, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        foregroundColor: view == target
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
+                        backgroundColor: view == target
+                            ? colors.primaryContainer
+                            : null,
+                      ),
+                      icon: Icon(icon, size: 17),
+                      label: Text(label),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const Spacer(),
+        ],
+        Text(
+          '$count${group != null || view == BrowseView.list
+              ? "首"
+              : view == BrowseView.albums
+              ? "张专辑"
+              : "位歌手"}',
+          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+        ),
+      ],
+    );
+  }
+
   String scope = '';
   // 通过共享模型访问已经过滤和排序的曲库。
   LibraryModel get model => widget.model;
@@ -260,6 +353,7 @@ class _LibraryTableState extends State<LibraryTable> {
 
   // 定位时先恢复能看到当前曲目的列表，再按分组头和行高计算精确偏移。
   void locate() {
+    browse(BrowseView.list);
     final id = model.current?.id;
     if (id == null) return;
     if (!model.visible.any((song) => song.id == id)) {
@@ -327,7 +421,7 @@ class _LibraryTableState extends State<LibraryTable> {
   // 固定行高支持快速定位，分组头只负责展示，不作为播放或多选对象。
   Widget grid(List<Track> tracks) {
     final accent = Theme.of(context).colorScheme.primary;
-    final movable = model.canReorder;
+    final movable = group == null && model.canReorder;
     final groupAt = <int>{};
     if (table.grouped) {
       for (int i = 0; i < tracks.length; i++) {
@@ -381,7 +475,7 @@ class _LibraryTableState extends State<LibraryTable> {
                 behavior: HitTestBehavior.opaque,
                 onTap: () => select(song, tracks),
                 onSecondaryTapUp: (event) => menu(event.globalPosition, song),
-                onDoubleTap: () => model.play(song, fromList: true),
+                onDoubleTap: () => playTracks(tracks, song),
                 child: Container(
                   height: 56,
                   decoration: BoxDecoration(
@@ -417,7 +511,7 @@ class _LibraryTableState extends State<LibraryTable> {
                         width: 40,
                         child: IconButton(
                           tooltip: '播放',
-                          onPressed: () => model.play(song, fromList: true),
+                          onPressed: () => playTracks(tracks, song),
                           icon: Icon(
                             active ? Icons.graphic_eq : Icons.play_arrow,
                             size: 18,
@@ -561,12 +655,18 @@ class _LibraryTableState extends State<LibraryTable> {
   // 搜索和切换库时清空旧选择，避免批量操作修改已经不可见的歌曲。
   @override
   Widget build(BuildContext context) {
-    final tracks = model.visible;
+    final visible = model.visible;
     if (scope != model.scope) {
+      group = null;
       scope = model.scope;
       selected.clear();
       anchor = null;
     }
+    final groups = view == BrowseView.list
+        ? <String, List<Track>>{}
+        : groupTracks(visible, view);
+    final wall = view != BrowseView.list && group == null;
+    final tracks = group == null ? visible : groups[group] ?? <Track>[];
     if (selected.isNotEmpty)
       selected.retainAll(tracks.map(LibraryModel.idOf).toSet());
     return Padding(
@@ -622,14 +722,14 @@ class _LibraryTableState extends State<LibraryTable> {
               ),
             ],
           ),
-          const SizedBox(height: 15),
+          const SizedBox(height: 10),
+          viewBar(wall ? groups.length : tracks.length),
+          const SizedBox(height: 4),
           Row(
             children: [
               Expanded(
                 child: Text(
-                  selected.isEmpty
-                      ? '${model.heading}  ·  ${tracks.length}'
-                      : '已选${selected.length}首',
+                  selected.isEmpty ? model.heading : '已选${selected.length}首',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -666,48 +766,58 @@ class _LibraryTableState extends State<LibraryTable> {
                 ),
               ] else
                 FilledButton(
-                  onPressed: tracks.isEmpty
-                      ? null
-                      : () => model.play(tracks.first, fromList: true),
+                  onPressed: tracks.isEmpty ? null : () => playTracks(tracks),
                   child: const Text('播放全部'),
                 ),
-              if (model.view != CollectionView.library &&
+              if (!wall &&
+                  model.view != CollectionView.library &&
                   (table.sort != '默认顺序' || table.grouped))
                 IconButton(
                   tooltip: '恢复默认顺序',
                   onPressed: model.restoreOrder,
                   icon: const Icon(Icons.sort_rounded),
                 ),
-              IconButton(
-                tooltip: table.grouped ? '取消分组' : '按专辑分组',
-                onPressed: () {
-                  table.grouped = !table.grouped;
-                  model.saveView();
-                },
-                icon: Icon(
-                  Icons.album_outlined,
-                  color: table.grouped
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
+              if (!wall)
+                IconButton(
+                  tooltip: table.grouped ? '取消分组' : '按专辑分组',
+                  onPressed: () {
+                    table.grouped = !table.grouped;
+                    model.saveView();
+                  },
+                  icon: Icon(
+                    Icons.album_outlined,
+                    color: table.grouped
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                  ),
                 ),
-              ),
-              columnsMenu(),
+              if (!wall) columnsMenu(),
             ],
           ),
           Expanded(
-            child: Focus(
-              focusNode: keyboard,
-              onKeyEvent: (node, event) {
-                if (event is KeyDownEvent &&
-                    HardwareKeyboard.instance.isControlPressed &&
-                    event.logicalKey == LogicalKeyboardKey.keyA) {
-                  markAll(tracks, true);
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: grid(tracks),
-            ),
+            child: wall && model.catalog != null
+                ? MusicWall(
+                    key: ValueKey((scope, model.query)),
+                    view: view,
+                    groups: groups,
+                    covers: model.catalog!.covers,
+                    cover: widget.cover,
+                    open: (name) => browse(view, name),
+                    play: playTracks,
+                  )
+                : Focus(
+                    focusNode: keyboard,
+                    onKeyEvent: (node, event) {
+                      if (event is KeyDownEvent &&
+                          HardwareKeyboard.instance.isControlPressed &&
+                          event.logicalKey == LogicalKeyboardKey.keyA) {
+                        markAll(tracks, true);
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: grid(tracks),
+                  ),
           ),
         ],
       ),

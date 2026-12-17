@@ -2,6 +2,7 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart' show compute;
 import 'library_table.dart';
+import 'artwork_color.dart';
 import 'dart:ui' show AppExitResponse;
 import 'playback_bar.dart';
 import 'package:flutter/services.dart';
@@ -45,6 +46,41 @@ class _ListenAppState extends State<ListenApp> {
   late final LyricController lyricController;
   late final AppLifecycleListener lifecycle;
   bool expanded = false;
+  Color? artworkSeed;
+  Object? artworkKey;
+  int colorRequest = 0;
+  Size normalSize = const Size(1280, 720);
+
+  // 以封面文件版本或内嵌图摘要去重。旧请求晚于新歌返回时不能覆盖新主题。
+  void updateArtwork() {
+    final song = model.current;
+    final catalog = model.catalog;
+    final match =
+        desktop.settings.followArtwork && song != null && catalog != null
+        ? song.cover(catalog.covers)
+        : null;
+    final file = match?.file;
+    final embedded = match?.reason == '内嵌封面';
+    final key = file != null
+        ? (file, model.coverVersions[file])
+        : embedded
+        ? song!.digest
+        : null;
+    if (key == artworkKey) return;
+    artworkKey = key;
+    artworkSeed = null;
+    final ticket = ++colorRequest;
+    if (key == null) return;
+    extractColor(
+      file == null
+          ? artworkBytes(song!)
+          : File(path.join(model.root, file)).readAsBytes(),
+    ).then((color) {
+      if (mounted && ticket == colorRequest)
+        setState(() => artworkSeed = color);
+    });
+  }
+
   double dragOrigin = 0, initialWidth = 0;
   // 主题由项目配置决定，切换视图时沿用同一配色。
   bool get dark => model.dark;
@@ -73,7 +109,9 @@ class _ListenAppState extends State<ListenApp> {
 
   // 模型完成一次操作时只提交一次界面更新。
   void redraw() {
-    if (mounted) setState(noChange);
+    if (!mounted) return;
+    updateArtwork();
+    setState(noChange);
   }
 
   // 现有状态在回调前更新，通知Flutter重新构建。
@@ -95,14 +133,16 @@ class _ListenAppState extends State<ListenApp> {
   @override
   Widget build(BuildContext context) {
     final accent = accents[desktop.settings.accent];
-    final palette =
-        ColorScheme.fromSeed(
-          seedColor: accent.$2,
-          brightness: dark ? Brightness.dark : Brightness.light,
-        ).copyWith(
-          primary: dark ? accent.$2 : accent.$3,
-          surface: dark ? const Color(0xff15181f) : Colors.white,
-        );
+    final generated = ColorScheme.fromSeed(
+      seedColor: artworkSeed ?? accent.$2,
+      brightness: dark ? Brightness.dark : Brightness.light,
+    );
+    final palette = generated.copyWith(
+      primary: artworkSeed == null
+          ? (dark ? accent.$2 : accent.$3)
+          : generated.primary,
+      surface: dark ? const Color(0xff15181f) : Colors.white,
+    );
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'DIYListen',
@@ -110,6 +150,14 @@ class _ListenAppState extends State<ListenApp> {
         colorScheme: palette,
         fontFamily: 'Microsoft YaHei UI',
         useMaterial3: true,
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: palette.surfaceContainerLow,
+          enabledBorder: OutlineInputBorder(
+            borderSide: BorderSide.none,
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
       ),
       home: Builder(builder: workspace),
     );
@@ -117,12 +165,166 @@ class _ListenAppState extends State<ListenApp> {
 
   // 在窄窗口保留曲库与播放器，通过底部按钮访问放大歌词。
   Widget workspace(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final mini = desktop.mode == WindowMode.mini || size.height < 190;
+    if (!mini) normalSize = size;
+    final full = desktop.mode == WindowMode.fullscreen;
+    return CallbackShortcuts(
+      bindings: {
+        if (!mini && model.current != null)
+          const SingleActivator(LogicalKeyboardKey.f11): toggleFullscreen,
+        if (full || mini || expanded)
+          const SingleActivator(LogicalKeyboardKey.escape): leaveMode,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 迷你窗口不销毁曲库、搜索和滚动状态，隐藏的三栏仍按入场前尺寸布局。
+            Offstage(
+              offstage: mini,
+              child: TickerMode(
+                enabled: !mini,
+                child: OverflowBox(
+                  minWidth: normalSize.width,
+                  maxWidth: normalSize.width,
+                  minHeight: normalSize.height,
+                  maxHeight: normalSize.height,
+                  child: MediaQuery(
+                    data: MediaQuery.of(context).copyWith(size: normalSize),
+                    child: Builder(builder: browser),
+                  ),
+                ),
+              ),
+            ),
+            if (mini) miniPlayer(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 紧凑布局保留当前歌曲、播放控制和退出按钮，正在播放的文件消失时仍能返回。
+  Widget miniPlayer(BuildContext context) {
+    final song = model.current;
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surfaceContainerLow,
+      child: Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            width: 430,
+            height: 84,
+            child: Row(
+              children: [
+                const SizedBox(width: 8),
+                if (song != null) cover(song, 68),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        song?.title ?? '曲库为空',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                      Text(
+                        song?.artist ?? 'DIYListen',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '上一首',
+                  onPressed: song == null ? null : () => model.move(-1),
+                  icon: const Icon(Icons.skip_previous_rounded),
+                ),
+                StreamBuilder<bool>(
+                  stream: model.player.stream.playing,
+                  builder: (context, snapshot) {
+                    final playing = model.player.state.playing;
+                    return IconButton.filled(
+                      tooltip: playing ? '暂停' : '播放',
+                      onPressed: song == null ? null : model.toggle,
+                      icon: Icon(
+                        playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                      ),
+                    );
+                  },
+                ),
+                IconButton(
+                  tooltip: '下一首',
+                  onPressed: song == null ? null : () => model.move(1),
+                  icon: const Icon(Icons.skip_next_rounded),
+                ),
+                IconButton(
+                  tooltip: '恢复窗口（Esc）',
+                  onPressed: leaveMode,
+                  icon: const Icon(Icons.open_in_full_rounded, size: 19),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 全屏只改变宿主样式，共用原播放页和歌词进度。
+  void toggleFullscreen() {
+    if (desktop.mode == WindowMode.fullscreen) {
+      leaveMode();
+      return;
+    }
+    if (!expanded) toggleStage();
+    desktop.setMode(WindowMode.fullscreen);
+  }
+
+  // Esc优先退出临时窗口模式，再返回曲库。
+  void leaveMode() {
+    if (desktop.mode != WindowMode.normal) {
+      desktop.setMode(WindowMode.normal);
+    } else if (expanded) {
+      toggleStage();
+    }
+  }
+
+  // 复用三栏和播放页的迷你窗口入口，避免更换播放实例。
+  Widget miniButton() => IconButton(
+    tooltip: '迷你播放器',
+    onPressed: () => desktop.setMode(WindowMode.mini),
+    icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 20),
+  );
+
+  // 常规窗口显示自适应三栏布局，全屏阶段仅绘制播放页。
+  Widget browser(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final song = model.current;
     final panes = desktop.settings.widths(width, song != null);
     final showingStage = expanded && song != null;
     final canvas = Theme.of(context).colorScheme.surface;
-    final panel = dark ? const Color(0xff1b2029) : const Color(0xfff3f6fa);
+    final panel = Color.alphaBlend(
+      Theme.of(
+        context,
+      ).colorScheme.primary.withValues(alpha: dark ? 0.055 : 0.045),
+      canvas,
+    );
     return Scaffold(
       backgroundColor: canvas,
       drawer: width < 740 ? Drawer(child: navigation(context)) : null,
@@ -198,7 +400,9 @@ class _ListenAppState extends State<ListenApp> {
                                         ),
                                       ),
                                     ),
+                                    miniButton(),
                                     IconButton(
+                                      tooltip: '打开放大播放页',
                                       onPressed: toggleStage,
                                       icon: const Icon(
                                         Icons.open_in_full,
@@ -262,6 +466,7 @@ class _ListenAppState extends State<ListenApp> {
   // 先卸载旧根组件并释放播放器和通道，再用恢复后的数据库启动，避免交错注销新回调。
   Future<void> reloadProject() async {
     final root = widget.root;
+    await desktop.setMode(WindowMode.normal);
     if (Platform.isWindows)
       await LyricController.channel
           .invokeMethod<void>('hide')
@@ -337,7 +542,7 @@ class _ListenAppState extends State<ListenApp> {
       for (final label in ['格式', '位深', '采样率', '码率']) technical(song, label),
     ].where((item) => item != '—');
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): toggleStage},
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): leaveMode},
       child: Focus(
         autofocus: true,
         child: DecoratedBox(
@@ -380,6 +585,18 @@ class _ListenAppState extends State<ListenApp> {
                       ),
                     ),
                     const Spacer(),
+                    miniButton(),
+                    IconButton(
+                      tooltip: desktop.mode == WindowMode.fullscreen
+                          ? '退出全屏（Esc）'
+                          : '全屏（F11）',
+                      onPressed: toggleFullscreen,
+                      icon: Icon(
+                        desktop.mode == WindowMode.fullscreen
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen,
+                      ),
+                    ),
                     IconButton(
                       tooltip: '设置',
                       onPressed: () => showSettings(context),
@@ -545,13 +762,18 @@ class _ListenAppState extends State<ListenApp> {
   }
 
   // 只有外部封面缺失才读取内嵌图，限制缓存项目数，避免大曲库常驻所有原图。
-  Widget embeddedImage(Track song, double size) {
+  Future<Uint8List?> artworkBytes(Track song) {
     if (artwork.length >= 24 && !artwork.containsKey(song.digest))
       artwork.remove(artwork.keys.first);
-    final future = artwork.putIfAbsent(
+    return artwork.putIfAbsent(
       song.digest,
       () => compute(readArtwork, path.join(model.root, song.file)),
     );
+  }
+
+  // 卡片和动态取色共用一次异步读取，损坏的图片保留图标占位。
+  Widget embeddedImage(Track song, double size) {
+    final future = artworkBytes(song);
     return FutureBuilder<Uint8List?>(
       key: ValueKey(song.digest),
       future: future,
@@ -781,7 +1003,8 @@ class _ListenAppState extends State<ListenApp> {
         model.view == CollectionView.library &&
         model.selectedRule == null &&
         model.filter == name,
-    selectedTileColor: const Color(0x2051d5aa),
+    selectedTileColor: (artworkSeed ?? accents[desktop.settings.accent].$2)
+        .withValues(alpha: .17),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
     title: Text(
       name.isEmpty ? '全部歌曲' : name.replaceFirst('专辑 · ', ''),
@@ -800,6 +1023,8 @@ class _ListenAppState extends State<ListenApp> {
   // 共享同一个模型，以便放大播放后返回原来的库。
   void toggleStage() {
     FocusManager.instance.primaryFocus?.unfocus();
+    if (desktop.mode == WindowMode.fullscreen)
+      desktop.setMode(WindowMode.normal);
     expanded = !expanded;
     redraw();
   }

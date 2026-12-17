@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "desktop_shell.h"
 #include "desktop_lyrics.h"
 
 // A window that does nothing but host a Flutter view.
@@ -40,6 +41,7 @@ class FlutterWindow : public Win32Window {
   void BindDesktop();
 
   std::unique_ptr<flutter::MethodChannel<Value>> desktop_;
+  std::unique_ptr<DesktopShell> shell_;
   unsigned int registered_ = 0;
 
   // The project to run.

@@ -51,6 +51,9 @@ void responsiveLayout() {
 void settingsRoundTrip() {
   final db = project().db;
   final settings = DesktopSettings()
+    ..followArtwork = true
+    ..closeToTray = true
+    ..mediaControls = false
     ..accent = 3
     ..group = 2
     ..bounds = [-1600, 37, 1280, 720, 1]
@@ -59,6 +62,9 @@ void settingsRoundTrip() {
   settings.save(db);
   final saved = DesktopSettings.load(db);
   expect(saved.bounds, settings.bounds);
+  expect(saved.followArtwork, isTrue);
+  expect(saved.closeToTray, isTrue);
+  expect(saved.mediaControls, isFalse);
   expect(
     [saved.accent, saved.group, saved.left, saved.right],
     [3, 2, 242, 380],
