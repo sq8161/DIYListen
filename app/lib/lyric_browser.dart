@@ -1,4 +1,4 @@
-// 文件名：lyric_browser.dart。功能：在首页和播放页浏览歌词并确认跳转。用途：将手势预览与实际播放时钟隔离，避免滚动或点击时误跳转。
+// 文件名：lyric_browser.dart。功能：在首页和播放页浏览、右键编辑歌词并确认跳转。用途：将预览、编辑与播放时钟隔离，避免误跳转。
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
@@ -7,6 +7,8 @@ import 'lyric_painter.dart';
 import 'lyric_settings.dart';
 import 'lyrics.dart';
 
+enum LyricAction { editLine, studio, settings }
+
 class LyricBrowser extends StatefulWidget {
   final List<LyricLine> lines;
   final LyricFrame frame;
@@ -14,6 +16,7 @@ class LyricBrowser extends StatefulWidget {
   final int delay;
   final bool expanded;
   final ValueChanged<Duration> onConfirm;
+  final void Function(LyricAction action, LyricLine line)? onAction;
 
   // 只将明确确认的时间交给播放器；暂停或自然换句期间仍允许浏览整首歌词。
   const LyricBrowser({
@@ -24,6 +27,7 @@ class LyricBrowser extends StatefulWidget {
     required this.delay,
     required this.expanded,
     required this.onConfirm,
+    this.onAction,
   });
 
   // 两个页面各自保存短暂的预览状态，互不改变对方的显示。
@@ -122,6 +126,29 @@ class _LyricBrowserState extends State<LyricBrowser> {
   String timestamp(int row) {
     final time = lyricPosition(widget.lines[rows[row]], widget.delay);
     return '${time.inMinutes.toString().padLeft(2, "0")}:${time.inSeconds.remainder(60).toString().padLeft(2, "0")}';
+  }
+
+  // 固定右键命中的原始句子。播放自然换行、滚轮预览超时都不能把编辑目标换成当前高亮行。
+  Future<void> openMenu(int row, Offset point) async {
+    final source = widget.lines;
+    final line = source[rows[row]];
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final action = await showMenu<LyricAction>(
+      context: context,
+      position: RelativeRect.fromSize(
+        overlay.globalToLocal(point) & Size.zero,
+        overlay.size,
+      ),
+      items: const [
+        PopupMenuItem(value: LyricAction.editLine, child: Text('编辑这一句')),
+        PopupMenuItem(value: LyricAction.studio, child: Text('歌词工坊')),
+        PopupMenuDivider(),
+        PopupMenuItem(value: LyricAction.settings, child: Text('歌词设置')),
+      ],
+    );
+    // 换曲或歌词文件刷新时，旧菜单的行号已经失效。
+    if (!mounted || action == null || !identical(source, widget.lines)) return;
+    widget.onAction?.call(action, line);
   }
 
   // 目标行的时间和确认按钮固定在同一行，歌词长时只缩放文字，保留按钮点击区域。
@@ -280,9 +307,16 @@ class _LyricBrowserState extends State<LyricBrowser> {
                           right: 0,
                           top: (radius + row - position) * height,
                           height: height,
-                          child: preview != null && row == center
-                              ? target(context, row, size)
-                              : line(context, row, size),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onSecondaryTapUp: widget.onAction == null
+                                ? null
+                                : (event) =>
+                                      openMenu(row, event.globalPosition),
+                            child: preview != null && row == center
+                                ? target(context, row, size)
+                                : line(context, row, size),
+                          ),
                         ),
                     ],
                   ),

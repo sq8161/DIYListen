@@ -15,6 +15,7 @@ import 'native_playback_test.dart' show writeSilence;
 
 // 常规测试使用合成数据，有原生后端时再验证项目数据库。
 void main() {
+  testWidgets('右键编辑重复歌词时按原时间定位，保留时间与源文件', editSpecificLine);
   testWidgets('工坊在小窗口预览、键盘打轴和显式确认后才保存', studio);
   test('版本差异和时长参与排序，跳过纯音乐和重复结果', ranking);
   test('打轴、连续撤销、重做、插入未标记行和校验', stamps);
@@ -143,8 +144,10 @@ class _SilentAudio extends Fake implements AudioEngine {
 
 // 记录用户主动保存的次数，无需访问真实曲库。
 class _MemoryLibrary extends Fake implements LibraryModel {
+  // 为右键编辑测试提供独立的歌词副本，普通工坊测试仍使用空目录索引。
+  _MemoryLibrary([this.root = '.']);
   @override
-  final String root = '.';
+  final String root;
   @override
   final bool closed = true;
   @override
@@ -158,6 +161,56 @@ class _MemoryLibrary extends Fake implements LibraryModel {
     output = contents;
     return 'lyric/sample.lrc';
   }
+}
+
+// 使用带空时间行的副歌，验证播放页原始索引与编辑器行号不同也能选对句子。
+Future<void> editSpecificLine(WidgetTester tester) async {
+  final folder = Directory.systemTemp.createTempSync('DIYListen-edit-');
+  final file = File(path.join(folder.path, 'song.lrc'));
+  const source = '[00:01]重复\n[00:02]\n[00:03]重复';
+  file.writeAsStringSync(source);
+  addTearDown(() {
+    file.deleteSync();
+    folder.deleteSync();
+  });
+  final model = _MemoryLibrary(folder.path);
+  model.catalog.lyrics.files.add('song.lrc');
+  final song = Track('music/song.mp3', '示例', '作者', '')
+    ..manualLyric = 'song.lrc'
+    ..raw = {'duration': '1200001'};
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showLyricStudio(
+              context,
+              model,
+              song,
+              initialLine: parseLrc(source).last,
+              editImmediately: true,
+            ),
+            child: const Text('编辑这一句'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('编辑这一句'));
+  await tester.pumpAndSettle();
+  expect(find.text('编辑第2句'), findsOneWidget);
+  await tester.enterText(find.byType(TextField).last, '已校正');
+  await tester.tap(find.text('确定'));
+  await tester.pumpAndSettle();
+  expect(model.output, isNull);
+  await tester.tap(find.text('另存并绑定'));
+  await tester.pumpAndSettle();
+  final saved = parseLrc(model.output!);
+  expect(saved.map((line) => (line.start, line.text)), [
+    (1000, '重复'),
+    (3000, '已校正'),
+  ]);
+  expect(file.readAsStringSync(), source);
 }
 
 // 通过真实按键和按钮测试选取候选、时间标记与保存隔离。

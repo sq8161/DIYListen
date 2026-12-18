@@ -5,7 +5,7 @@ import 'package:diylisten/lyric_painter.dart';
 import 'package:diylisten/lyric_settings.dart';
 import 'package:diylisten/lyrics.dart';
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, PointerScrollEvent;
+    show PointerDeviceKind, PointerScrollEvent, kSecondaryMouseButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +13,10 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   for (final expanded in [false, true]) {
     final page = expanded ? '播放页' : '首页';
+    testWidgets(
+      '$page右键锁定原句，预览和切歌期间不触发播放跳转',
+      (tester) => rightClickLyrics(tester, expanded),
+    );
     testWidgets(
       '$page滚轮跨越视区，仅确认才按校准时间跳转',
       (tester) => wheelPreview(tester, expanded),
@@ -43,6 +47,7 @@ Widget previewPage(
   bool expanded, {
   int position = 6300,
   int delay = 250,
+  void Function(LyricAction, LyricLine)? onAction,
 }) => MaterialApp(
   home: Scaffold(
     body: Center(
@@ -56,11 +61,60 @@ Widget previewPage(
           expanded: expanded,
           style: LyricSettings(),
           onConfirm: seeks.add,
+          onAction: onAction,
         ),
       ),
     ),
   ),
 );
+
+// 用鼠标副键打开真实菜单，覆盖高亮行、预览行和菜单打开期间换曲的情况。
+Future<void> rightClickLyrics(WidgetTester tester, bool expanded) async {
+  final lines = samples();
+  final seeks = <Duration>[];
+  final actions = <(LyricAction, LyricLine)>[];
+  // 保留同一组件实例，模拟播放时钟刷新与曲库更新。
+  Future<void> render(List<LyricLine> source, int position) =>
+      tester.pumpWidget(
+        previewPage(
+          source,
+          seeks,
+          expanded,
+          position: position,
+          onAction: (action, line) => actions.add((action, line)),
+        ),
+      );
+  // 从视口中央点击绘制出来的逐字歌词，避免只验证普通文本行。
+  Future<void> openMenu() async {
+    await tester.tapAt(
+      tester.getCenter(find.byType(LyricBrowser)),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('编辑这一句'), findsOneWidget);
+    expect(find.text('歌词设置'), findsOneWidget);
+  }
+
+  await render(lines, 6300);
+  await openMenu();
+  await render(lines, 10300);
+  await tester.tap(find.text('编辑这一句'));
+  await tester.pumpAndSettle();
+  expect(actions, [(LyricAction.editLine, lines[3])]);
+  expect(find.byIcon(Icons.check_rounded), findsNothing);
+  await wheel(tester, 100);
+  await openMenu();
+  await tester.tap(find.text('歌词工坊'));
+  await tester.pumpAndSettle();
+  expect(actions.last, (LyricAction.studio, lines[6]));
+  await openMenu();
+  await render(samples(), 0);
+  await tester.tap(find.text('编辑这一句'));
+  await tester.pumpAndSettle();
+  expect(actions, hasLength(2));
+  expect(seeks, isEmpty);
+}
 
 // 在真实组件范围派发鼠标滚轮事件，检验指针信号与手势共存。
 Future<void> wheel(WidgetTester tester, double delta) async {

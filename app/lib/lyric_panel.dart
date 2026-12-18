@@ -438,6 +438,7 @@ class SyncedLyrics extends StatelessWidget {
           }
           final request = model.request;
           final seek = model.seekTicket;
+          final song = model.current;
           return LyricBrowser(
             key: ValueKey((request, seek)),
             lines: lines,
@@ -445,6 +446,24 @@ class SyncedLyrics extends StatelessWidget {
             frame: controller.frame,
             style: controller.style,
             delay: controller.delay,
+            onAction: (action, line) {
+              if (song == null ||
+                  request != model.request ||
+                  seek != model.seekTicket ||
+                  !identical(lines, model.lines))
+                return;
+              if (action == LyricAction.settings) {
+                controller.openSettings?.call();
+              } else {
+                showLyricStudio(
+                  context,
+                  model,
+                  song,
+                  initialLine: line,
+                  editImmediately: action == LyricAction.editLine,
+                );
+              }
+            },
             onConfirm: (position) {
               if (request == model.request &&
                   seek == model.seekTicket &&

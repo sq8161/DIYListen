@@ -25,18 +25,35 @@ Future<String?> showLyricStudio(
   LibraryModel model,
   Track song, {
   List<LyricMatch> matches = const [],
+  LyricLine? initialLine,
+  bool editImmediately = false,
 }) => showDialog<String>(
   context: context,
   barrierDismissible: false,
-  builder: (_) => LyricStudio(model, song, matches),
+  builder: (_) => LyricStudio(
+    model,
+    song,
+    matches,
+    initialLine: initialLine,
+    editImmediately: editImmediately,
+  ),
 );
 
 class LyricStudio extends StatefulWidget {
   final LibraryModel model;
   final Track song;
   final List<LyricMatch> matches;
+  final LyricLine? initialLine;
+  final bool editImmediately;
   // 批量查词结果可以直接进入同一编辑器，不发起第二次查询。
-  const LyricStudio(this.model, this.song, this.matches, {super.key});
+  const LyricStudio(
+    this.model,
+    this.song,
+    this.matches, {
+    super.key,
+    this.initialLine,
+    this.editImmediately = false,
+  });
   // 将试听和草稿限制在当前窗口。
   @override
   State<LyricStudio> createState() => _StudioState();
@@ -96,7 +113,31 @@ class _StudioState extends State<LyricStudio> {
       }
     }
     restore();
+    final target = widget.initialLine;
+    if (target != null) locateLine(target);
     loadWave();
+  }
+
+  // 工坊会过滤空行，恢复的草稿也可能已插入新句。只在时间和文字唯一匹配时打开单句编辑。
+  void locateLine(LyricLine target) {
+    final matches = [
+      for (final (i, line) in lines.indexed)
+        if (line.start == target.start && line.text == target.text) i,
+    ];
+    if (matches.length != 1) {
+      message = '当前歌词或草稿无法唯一定位该句，请双击要编辑的歌词';
+      return;
+    }
+    final selected = matches.single;
+    draft.select(selected);
+    // 单纯打开右键菜单不创建草稿、不启动试听，也不调整主播放器进度。
+    scrollToSelection();
+    if (widget.editImmediately) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true)
+          revise(selected);
+      });
+    }
   }
 
   // 静音解码不占用主播放队列。长音频仍可使用常规进度条。
@@ -201,6 +242,11 @@ class _StudioState extends State<LyricStudio> {
   void reveal() {
     checkpoint();
     keys.requestFocus();
+    scrollToSelection();
+  }
+
+  // 等列表完成布局再定位，避免首次从播放页打开工坊时滚动范围还未计算。
+  void scrollToSelection() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !scroll.hasClients) return;
       final target = index * 46.0 - scroll.position.viewportDimension / 2 + 23;
