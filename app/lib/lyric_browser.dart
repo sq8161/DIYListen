@@ -220,6 +220,7 @@ class _LyricBrowserState extends State<LyricBrowser> {
     final active = preview == null && row == liveRow;
     final style = widget.style;
     final light = theme.brightness == Brightness.light;
+    final adaptive = style.usesDefaultColors;
     return InkWell(
       onTap: () => select(row.toDouble()),
       borderRadius: BorderRadius.circular(8),
@@ -232,7 +233,13 @@ class _LyricBrowserState extends State<LyricBrowser> {
                   index == widget.frame.index ? widget.frame.progress : 0,
                   style,
                   size,
-                  stroke: light && Color(style.waiting).computeLuminance() > .62
+                  // 亮色背景下使用深色底字。桌面悬浮歌词仍按独立设置绘制。
+                  active: adaptive ? theme.colorScheme.primary : null,
+                  pending: adaptive ? theme.colorScheme.onSurface : null,
+                  stroke:
+                      !adaptive &&
+                          light &&
+                          Color(style.waiting).computeLuminance() > .62
                       ? 1.5
                       : 0,
                 ),

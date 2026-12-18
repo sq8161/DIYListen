@@ -201,19 +201,23 @@ void FlutterWindow::BindDesktop() {
       result->Success(Value(reinterpret_cast<INT_PTR>(opened) > 32));
       return;
     }
-    // 复用系统选择器，歌词导入只读取指定的文本文件，不增加监控目录。
-    if (call.method_name() == "folder" || call.method_name() == "lyricFile") {
+    // 背景与歌词共用只读选择器，图片只导入副本，不增加监控目录。
+    if (call.method_name() == "folder" || call.method_name() == "lyricFile" ||
+        call.method_name() == "wallpaper") {
       const bool lyrics = call.method_name() == "lyricFile";
+      const bool picture = call.method_name() == "wallpaper";
       Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
       HRESULT status = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
           CLSCTX_INPROC_SERVER, IID_PPV_ARGS(picker.GetAddressOf()));
       if (SUCCEEDED(status)) {
-        status = picker->SetOptions((lyrics ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
+        status = picker->SetOptions(((lyrics || picture) ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
                                     FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
                                     FOS_DONTADDTORECENT);
       }
-      if (SUCCEEDED(status) && lyrics) {
-        const COMDLG_FILTERSPEC filter = {L"歌词或纯文本", L"*.lrc;*.txt"};
+      if (SUCCEEDED(status) && (lyrics || picture)) {
+        const COMDLG_FILTERSPEC filter = picture
+            ? COMDLG_FILTERSPEC{L"背景图片", L"*.jpg;*.jpeg;*.png;*.webp;*.bmp"}
+            : COMDLG_FILTERSPEC{L"歌词或纯文本", L"*.lrc;*.txt"};
         status = picker->SetFileTypes(1, &filter);
       }
       if (SUCCEEDED(status)) status = picker->Show(GetHandle());

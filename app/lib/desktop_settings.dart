@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'library_model.dart';
+import 'appearance.dart';
 import 'lyric_controller.dart';
 
 const accents = [
@@ -15,6 +16,9 @@ const accents = [
   ('鸢尾', Color(0xffc3a7ff), Color(0xff6741ad)),
   ('玫瑰', Color(0xffffa4be), Color(0xffb02958)),
   ('琥珀', Color(0xffffcb76), Color(0xff925200)),
+  ('松石', Color(0xff70dce2), Color(0xff006973)),
+  ('珊瑚', Color(0xffffaa92), Color(0xffa73d20)),
+  ('青柠', Color(0xffc0e580), Color(0xff446800)),
 ];
 const keyGroups = ['关闭', 'Ctrl+Alt', 'Ctrl+Shift'];
 const shortcuts = [
@@ -31,6 +35,7 @@ const stageNames = ['经典图文', '黑胶唱片', '歌词专注'];
 const meterNames = ['关闭', '频谱柱', '频谱曲线'];
 
 class DesktopSettings {
+  Appearance look = Appearance();
   int stage = 0, meter = 1;
   bool miniPinned = true;
   int accent = 0, group = 0;
@@ -51,6 +56,7 @@ class DesktopSettings {
     try {
       final saved = jsonDecode(rows.single['preferences'] as String);
       if (saved is! Map) return settings;
+      settings.look = Appearance.restore(saved['appearance']);
       final color = saved['accent'],
           keys = saved['group'],
           rect = saved['bounds'];
@@ -109,6 +115,7 @@ class DesktopSettings {
   void save(Database db) {
     db.execute("INSERT OR REPLACE INTO view_settings VALUES('desktop',?)", [
       jsonEncode({
+        'appearance': look.toJson(),
         'stage': stage,
         'meter': meter,
         'miniPinned': miniPinned,
@@ -133,6 +140,7 @@ class DesktopController extends ChangeNotifier {
   final LyricController lyrics;
   static const channel = MethodChannel('diylisten/desktop');
   DesktopSettings settings = DesktopSettings();
+  Uint8List? wallpaper;
   List<int> conflicts = [];
   bool loaded = false, closed = false;
   int revision = 0;
@@ -249,6 +257,10 @@ class DesktopController extends ChangeNotifier {
     if (model.store == null) return;
     loaded = true;
     settings = DesktopSettings.load(model.store!.db);
+    wallpaper = readWallpaper(model.store!.db);
+    if (wallpaper == null && settings.look.mode == BackgroundMode.picture) {
+      settings.look.mode = BackgroundMode.gradient;
+    }
     if (!Platform.isWindows) return;
     playback = model.player.stream.playing.listen((_) => publishMedia());
     unawaited(publishMedia());
@@ -339,6 +351,31 @@ class DesktopController extends ChangeNotifier {
     } catch (error) {
       if (!closed) model.showError('保存窗口位置失败：$error');
     }
+  }
+
+  // 拖动时仅刷新界面，放手再持久化，避免每个像素都写数据库。
+  void previewAppearance() {
+    if (!closed) notifyListeners();
+  }
+
+  // 导入和清除只操作当前曲库内的图片副本，不更改用户选取的原图。
+  void replaceWallpaper(Uint8List? picture) {
+    if (!loaded || closed || model.restoring) throw StateError('曲库暂不可用');
+    final db = model.store!.db;
+    final previous = settings.look.mode;
+    settings.look.mode = picture != null
+        ? BackgroundMode.picture
+        : previous == BackgroundMode.picture
+        ? BackgroundMode.plain
+        : previous;
+    try {
+      writeWallpaper(db, picture, () => settings.save(db));
+    } catch (_) {
+      settings.look.mode = previous;
+      rethrow;
+    }
+    wallpaper = picture;
+    notifyListeners();
   }
 
   // 外观选项即时生效，拖动分隔条只在松开时提交。

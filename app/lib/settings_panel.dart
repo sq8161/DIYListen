@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import 'database_backup.dart';
 import 'audio_panel.dart';
+import 'appearance_panel.dart';
 import 'desktop_settings.dart';
 import 'playback.dart';
 import 'release_center.dart';
@@ -11,9 +12,15 @@ import 'transfer_panel.dart';
 
 class SettingsPanel extends StatefulWidget {
   final DesktopController desktop;
+  final Widget? Function() wallpaperCover;
   final Future<void> Function([String?]) reload;
   // 恢复成功后由应用入口重建播放器，避免设置弹窗直接管理设备。
-  const SettingsPanel(this.desktop, this.reload, {super.key});
+  const SettingsPanel(
+    this.desktop,
+    this.reload,
+    this.wallpaperCover, {
+    super.key,
+  });
   // 每次打开时重新读取可用备份列表，不沿用其他项目的文件。
   @override
   State<SettingsPanel> createState() => _SettingsPanelState();
@@ -116,101 +123,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
           });
       }
     }
-  }
-
-  // 同一套配色对分别适配亮暗背景，颜色名称和勾选图标同时标明选择。
-  Widget appearance(BuildContext context) {
-    final model = desktop.model;
-    return ListView(
-      children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('深色模式'),
-          value: model.dark,
-          onChanged: (_) => model.toggleTheme(),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('跟随歌曲封面取色'),
-          subtitle: const Text('缺少封面或封面为灰度图时，使用下方主题色。'),
-          value: settings.followArtwork,
-          onChanged: (enabled) {
-            settings.followArtwork = enabled;
-            desktop.save();
-          },
-        ),
-        for (final stage in [true, false])
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(stage ? '播放页样式' : '音乐频谱'),
-            subtitle: stage ? null : const Text('按原曲频率分析，关闭后停止采样。'),
-            trailing: DropdownButton<int>(
-              value: stage ? settings.stage : settings.meter,
-              items: [
-                for (final (i, label)
-                    in (stage ? stageNames : meterNames).indexed)
-                  DropdownMenuItem(value: i, child: Text(label)),
-              ],
-              onChanged: (value) {
-                if (value == null) return;
-                if (stage) {
-                  settings.stage = value;
-                } else {
-                  settings.meter = value;
-                }
-                desktop.save();
-              },
-            ),
-          ),
-        const Text('主题色'),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            for (final (index, accent) in accents.indexed)
-              ChoiceChip(
-                label: Text(accent.$1),
-                avatar: CircleAvatar(
-                  backgroundColor: model.dark ? accent.$2 : accent.$3,
-                ),
-                selected: settings.accent == index,
-                onSelected: (_) {
-                  settings.accent = index;
-                  settings.followArtwork = false;
-                  desktop.save();
-                },
-              ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        const Divider(),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('记住窗口位置和大小'),
-          subtitle: const Text('重新打开项目时恢复上次退出时的窗口状态。'),
-          value: settings.remember,
-          onChanged: (enabled) {
-            settings.remember = enabled;
-            if (!enabled) settings.bounds = null;
-            desktop.save();
-          },
-        ),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('三栏布局'),
-          subtitle: const Text('拖动分隔线调整宽度，双击可重置单侧。'),
-          trailing: OutlinedButton(
-            onPressed: () {
-              settings.left = null;
-              settings.right = null;
-              desktop.save();
-            },
-            child: const Text('恢复默认'),
-          ),
-        ),
-      ],
-    );
   }
 
   // 桌面集成可独立关闭，媒体会话不可用时提示用户保留前台按键。
@@ -451,7 +363,11 @@ class _SettingsPanelState extends State<SettingsPanel> {
     builder: (context, child) {
       final colors = Theme.of(context).colorScheme;
       final pages = [
-        ('外观', Icons.palette_outlined, appearance(context)),
+        (
+          '外观',
+          Icons.palette_outlined,
+          AppearancePanel(desktop, widget.wallpaperCover),
+        ),
         ('播放与歌词', Icons.graphic_eq, playback(context)),
         ('桌面集成', Icons.desktop_windows_outlined, integration()),
         ('快捷键', Icons.keyboard_outlined, keys(context)),

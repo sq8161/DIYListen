@@ -23,6 +23,7 @@ enum DesktopLayout {
 }
 
 class LyricSettings {
+  static const defaultSung = 0xff64e4bf, defaultWaiting = 0xffffffff;
   DesktopLayout layout = DesktopLayout.single;
 
   // 仅用户拖动边框后才保存逻辑尺寸，避免仅移动窗口就失去随字号自动适配的能力。
@@ -37,7 +38,10 @@ class LyricSettings {
           : (size * 1.3 + 14).ceil() * 2 + 30);
 
   String font = lyricFonts.first;
-  int size = 38, sung = 0xff64e4bf, waiting = 0xffffffff;
+  int size = 38, sung = defaultSung, waiting = defaultWaiting;
+  // 仅默认配色在主窗口跟随主题，手动修改任一颜色后保留整组选择。
+  bool get usesDefaultColors =>
+      sung == defaultSung && waiting == defaultWaiting;
   int opacity = 100, stroke = 3;
   bool enabled = false, locked = false;
   int? left, top;

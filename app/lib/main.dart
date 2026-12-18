@@ -7,6 +7,7 @@ import 'spectrum.dart';
 import 'player_views.dart';
 import 'transfer_panel.dart';
 import 'artwork_color.dart';
+import 'appearance.dart';
 import 'dart:ui' show AppExitResponse;
 import 'playback_bar.dart';
 import 'package:flutter/services.dart';
@@ -159,15 +160,11 @@ class _ListenAppState extends State<ListenApp> {
   @override
   Widget build(BuildContext context) {
     final accent = accents[desktop.settings.accent];
-    final generated = ColorScheme.fromSeed(
-      seedColor: artworkSeed ?? accent.$2,
-      brightness: dark ? Brightness.dark : Brightness.light,
-    );
-    final palette = generated.copyWith(
-      primary: artworkSeed == null
-          ? (dark ? accent.$2 : accent.$3)
-          : generated.primary,
-      surface: dark ? const Color(0xff15181f) : Colors.white,
+    final palette = listenPalette(
+      dark: dark,
+      preset: accent,
+      custom: desktop.settings.look.customColor,
+      artwork: artworkSeed,
     );
     return MaterialApp(
       navigatorKey: navigatorKey,
@@ -369,141 +366,171 @@ class _ListenAppState extends State<ListenApp> {
       ).colorScheme.primary.withValues(alpha: dark ? 0.055 : 0.045),
       canvas,
     );
-    return Scaffold(
-      backgroundColor: canvas,
-      drawer: width < 740 ? Drawer(child: navigation(context)) : null,
-      body: Column(
-        children: [
-          if (model.notice.isNotEmpty)
-            Material(
-              color: panel,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      model.notice,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+    final look = desktop.settings.look;
+    final veil = look.panel(panel);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ListenBackdrop(
+          look,
+          stage: showingStage,
+          picture: desktop.wallpaper,
+          artwork: look.mode == BackgroundMode.artwork
+              ? wallpaperCover()
+              : null,
+        ),
+        Scaffold(
+          backgroundColor: Colors.transparent,
+          drawer: width < 740 ? Drawer(child: navigation(context)) : null,
+          body: Column(
+            children: [
+              if (model.notice.isNotEmpty)
+                Material(
+                  color: panel,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          model.notice,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: model.refresh,
+                        icon: const Icon(Icons.refresh),
+                      ),
+                      IconButton(
+                        onPressed: clearNotice,
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    onPressed: model.refresh,
-                    icon: const Icon(Icons.refresh),
-                  ),
-                  IconButton(
-                    onPressed: clearNotice,
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-            ),
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Offstage(
-                  offstage: showingStage,
-                  child: TickerMode(
-                    enabled: !showingStage,
-                    child: Row(
-                      children: [
-                        if (panes.left > 0) ...[
-                          Container(
-                            width: panes.left,
-                            color: panel,
-                            child: navigation(context),
-                          ),
-                          divider(
-                            context,
-                            true,
-                            panes.left,
-                            width - panes.right - (panes.right > 0 ? 406 : 398),
-                          ),
-                        ],
-                        Expanded(child: LibraryTable(model, search, cover)),
-                        if (panes.right > 0 && song != null) ...[
-                          divider(
-                            context,
-                            false,
-                            panes.right,
-                            width - panes.left - 406,
-                          ),
-                          Container(
-                            width: panes.right,
-                            color: panel,
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              children: [
-                                Row(
+                ),
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Offstage(
+                      offstage: showingStage,
+                      child: TickerMode(
+                        enabled: !showingStage,
+                        child: Row(
+                          children: [
+                            if (panes.left > 0) ...[
+                              Container(
+                                width: panes.left,
+                                color: veil,
+                                child: navigation(context),
+                              ),
+                              divider(
+                                context,
+                                true,
+                                panes.left,
+                                width -
+                                    panes.right -
+                                    (panes.right > 0 ? 406 : 398),
+                              ),
+                            ],
+                            Expanded(child: LibraryTable(model, search, cover)),
+                            if (panes.right > 0 && song != null) ...[
+                              divider(
+                                context,
+                                false,
+                                panes.right,
+                                width - panes.left - 406,
+                              ),
+                              Container(
+                                width: panes.right,
+                                color: veil,
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
                                   children: [
-                                    const Expanded(
-                                      child: Text(
-                                        '正在播放',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w600,
+                                    Row(
+                                      children: [
+                                        const Expanded(
+                                          child: Text(
+                                            '正在播放',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        viewOptions(false),
+                                        miniButton(),
+                                        IconButton(
+                                          tooltip: '打开放大播放页',
+                                          onPressed: toggleStage,
+                                          icon: const Icon(
+                                            Icons.open_in_full,
+                                            size: 18,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    Flexible(
+                                      flex: 5,
+                                      child: Center(
+                                        child: GestureDetector(
+                                          onTap: toggleStage,
+                                          child: cover(song, 310),
                                         ),
                                       ),
                                     ),
-                                    viewOptions(false),
-                                    miniButton(),
-                                    IconButton(
-                                      tooltip: '打开放大播放页',
-                                      onPressed: toggleStage,
-                                      icon: const Icon(
-                                        Icons.open_in_full,
-                                        size: 18,
+                                    titleBlock(song),
+                                    MusicSpectrum(
+                                      model,
+                                      spectrum,
+                                      desktop.settings.meter,
+                                      height: 32,
+                                    ),
+                                    Expanded(
+                                      flex: 4,
+                                      child: SyncedLyrics(
+                                        lyricController,
+                                        key: ValueKey(showingStage),
+                                        expanded: false,
                                       ),
                                     ),
                                   ],
                                 ),
-                                Flexible(
-                                  flex: 5,
-                                  child: Center(
-                                    child: GestureDetector(
-                                      onTap: toggleStage,
-                                      child: cover(song, 310),
-                                    ),
-                                  ),
-                                ),
-                                titleBlock(song),
-                                MusicSpectrum(
-                                  model,
-                                  spectrum,
-                                  desktop.settings.meter,
-                                  height: 32,
-                                ),
-                                Expanded(
-                                  flex: 4,
-                                  child: SyncedLyrics(
-                                    lyricController,
-                                    key: ValueKey(showingStage),
-                                    expanded: false,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
+                    if (showingStage) stage(context, song),
+                  ],
+                ),
+              ),
+              if (song != null)
+                ColoredBox(
+                  color: veil,
+                  child: PlaybackBar(
+                    key: ValueKey(model.request),
+                    model: model,
+                    toggleStage: toggleStage,
+                    lyricController: lyricController,
                   ),
                 ),
-                if (showingStage) stage(context, song),
-              ],
-            ),
+            ],
           ),
-          if (song != null)
-            ColoredBox(
-              color: panel,
-              child: PlaybackBar(
-                key: ValueKey(model.request),
-                model: model,
-                toggleStage: toggleStage,
-                lyricController: lyricController,
-              ),
-            ),
-        ],
-      ),
+        ),
+      ],
+    );
+  }
+
+  // 把当前外部或内嵌封面铺满背景，使用与封面组件相同的缩略图缓存和文件版本。
+  Widget? wallpaperCover() {
+    final song = model.current;
+    if (song == null || model.catalog == null) return null;
+    final match = song.cover(model.catalog!.covers);
+    if (match.file == null && match.reason != '内嵌封面') return null;
+    return FittedBox(
+      fit: BoxFit.cover,
+      clipBehavior: Clip.hardEdge,
+      child: SizedBox.square(dimension: 800, child: cover(song, 800)),
     );
   }
 
@@ -511,7 +538,7 @@ class _ListenAppState extends State<ListenApp> {
   void showSettings(BuildContext context) {
     showDialog<void>(
       context: context,
-      builder: (_) => SettingsPanel(desktop, reloadProject),
+      builder: (_) => SettingsPanel(desktop, reloadProject, wallpaperCover),
     );
   }
 
@@ -596,6 +623,7 @@ class _ListenAppState extends State<ListenApp> {
   // 播放页沿用浏览页的图片缓存和歌词控制器，切换视图无需重新打开音频。
   Widget stage(BuildContext context, Track song) {
     final colors = Theme.of(context).colorScheme;
+    final look = desktop.settings.look;
     final style = desktop.settings.stage;
     final meter = desktop.settings.meter;
     final compact = MediaQuery.sizeOf(context).width < 640;
@@ -606,188 +634,174 @@ class _ListenAppState extends State<ListenApp> {
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): leaveMode},
       child: Focus(
         autofocus: true,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: const Alignment(-.55, -.28),
-              radius: .95,
-              colors: [
-                Color.alphaBlend(
-                  colors.primary.withValues(alpha: dark ? 0.21 : .14),
-                  colors.surface,
-                ),
-                colors.surface,
-              ],
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    if (compact)
-                      IconButton(
-                        onPressed: toggleStage,
-                        tooltip: '返回媒体库',
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      )
-                    else
-                      TextButton.icon(
-                        onPressed: toggleStage,
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        label: const Text('返回媒体库'),
-                      ),
-                    const Spacer(),
-                    if (!compact)
-                      Text(
-                        stageNames[style],
-                        style: TextStyle(
-                          color: colors.primary,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 2,
-                        ),
-                      ),
-                    const Spacer(),
-                    viewOptions(true),
-                    viewOptions(false),
-                    miniButton(),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  if (compact)
                     IconButton(
-                      tooltip: desktop.mode == WindowMode.fullscreen
-                          ? '退出全屏（Esc）'
-                          : '全屏（F11）',
-                      onPressed: toggleFullscreen,
-                      icon: Icon(
-                        desktop.mode == WindowMode.fullscreen
-                            ? Icons.fullscreen_exit
-                            : Icons.fullscreen,
+                      onPressed: toggleStage,
+                      tooltip: '返回媒体库',
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: toggleStage,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      label: const Text('返回媒体库'),
+                    ),
+                  const Spacer(),
+                  if (!compact)
+                    Text(
+                      stageNames[style],
+                      style: TextStyle(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 2,
                       ),
                     ),
-                    IconButton(
-                      tooltip: '设置',
-                      onPressed: () => showSettings(context),
-                      icon: const Icon(Icons.settings_outlined),
+                  const Spacer(),
+                  viewOptions(true),
+                  viewOptions(false),
+                  miniButton(),
+                  IconButton(
+                    tooltip: desktop.mode == WindowMode.fullscreen
+                        ? '退出全屏（Esc）'
+                        : '全屏（F11）',
+                    onPressed: toggleFullscreen,
+                    icon: Icon(
+                      desktop.mode == WindowMode.fullscreen
+                          ? Icons.fullscreen_exit
+                          : Icons.fullscreen,
                     ),
-                  ],
-                ),
-                if (style == 2 || compact)
-                  Expanded(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 880),
-                        child: Column(
-                          children: [
-                            const SizedBox(height: 8),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                GestureDetector(
-                                  onTap: toggleStage,
-                                  child: cover(song, 48),
-                                ),
-                                const SizedBox(width: 14),
-                                Flexible(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        song.title,
-                                        style: const TextStyle(
-                                          fontSize: 21,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      Text(
-                                        song.artist,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: colors.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Expanded(
-                              child: SyncedLyrics(
-                                lyricController,
-                                expanded: true,
+                  ),
+                  IconButton(
+                    tooltip: '设置',
+                    onPressed: () => showSettings(context),
+                    icon: const Icon(Icons.settings_outlined),
+                  ),
+                ],
+              ),
+              if (style == 2 || compact)
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: look.focusWidth.toDouble(),
+                      ),
+                      child: Column(
+                        children: [
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              GestureDetector(
+                                onTap: toggleStage,
+                                child: cover(song, 48),
                               ),
+                              const SizedBox(width: 14),
+                              Flexible(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      song.title,
+                                      style: const TextStyle(
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      song.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          Expanded(
+                            child: SyncedLyrics(
+                              lyricController,
+                              expanded: true,
                             ),
-                            MusicSpectrum(model, spectrum, meter, height: 48),
-                          ],
-                        ),
+                          ),
+                          MusicSpectrum(model, spectrum, meter, height: 48),
+                        ],
                       ),
                     ),
-                  )
-                else
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Expanded(
-                          flex: 47,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Flexible(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(18),
-                                    child: AspectRatio(
-                                      aspectRatio: 1,
-                                      child: style == 1
-                                          ? GestureDetector(
-                                              onTap: toggleStage,
-                                              child: RecordSleeve(
-                                                key: ValueKey(model.request),
-                                                artwork: cover(song, 660),
-                                                playback:
-                                                    model.player.stream.playing,
-                                                playing:
-                                                    model.player.state.playing,
-                                              ),
-                                            )
-                                          : DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(14),
-                                                color: colors
-                                                    .surfaceContainerHighest,
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    blurRadius: 38,
-                                                    offset: const Offset(0, 16),
-                                                    color: Colors.black
-                                                        .withValues(
-                                                          alpha: dark
-                                                              ? 0.36
-                                                              : .15,
-                                                        ),
-                                                  ),
-                                                ],
-                                              ),
-                                              child: GestureDetector(
-                                                onTap: toggleStage,
-                                                child: cover(song, 960),
-                                              ),
+                  ),
+                )
+              else
+                Expanded(
+                  child: Row(
+                    textDirection: look.coverRight
+                        ? TextDirection.rtl
+                        : TextDirection.ltr,
+                    children: [
+                      Expanded(
+                        flex: look.coverShare,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(18),
+                                  child: AspectRatio(
+                                    aspectRatio: 1,
+                                    child: style == 1
+                                        ? GestureDetector(
+                                            onTap: toggleStage,
+                                            child: RecordSleeve(
+                                              key: ValueKey(model.request),
+                                              artwork: cover(song, 660),
+                                              playback:
+                                                  model.player.stream.playing,
+                                              playing:
+                                                  model.player.state.playing,
                                             ),
-                                    ),
+                                          )
+                                        : DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              color: colors
+                                                  .surfaceContainerHighest,
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  blurRadius: 38,
+                                                  offset: const Offset(0, 16),
+                                                  color: Colors.black
+                                                      .withValues(
+                                                        alpha: dark
+                                                            ? 0.36
+                                                            : .15,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                            child: GestureDetector(
+                                              onTap: toggleStage,
+                                              child: cover(song, 960),
+                                            ),
+                                          ),
                                   ),
                                 ),
-                                MusicSpectrum(
-                                  model,
-                                  spectrum,
-                                  meter,
-                                  height: 46,
-                                ),
-                                titleBlock(song),
+                              ),
+                              MusicSpectrum(model, spectrum, meter, height: 46),
+                              titleBlock(song),
+                              if (look.details)
                                 FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: Container(
@@ -815,25 +829,21 @@ class _ListenAppState extends State<ListenApp> {
                                     ),
                                   ),
                                 ),
-                              ],
-                            ),
+                            ],
                           ),
                         ),
-                        Expanded(
-                          flex: 53,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                            child: SyncedLyrics(
-                              lyricController,
-                              expanded: true,
-                            ),
-                          ),
+                      ),
+                      Expanded(
+                        flex: 100 - look.coverShare,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          child: SyncedLyrics(lyricController, expanded: true),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
