@@ -2,6 +2,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import 'catalog.dart';
+import 'lyric_studio.dart';
 import 'library_model.dart';
 import 'playback_bar.dart';
 import 'tag_header.dart';
@@ -272,7 +273,24 @@ class _TrackEditorState extends State<TrackEditor> {
           draft.lyricKeys,
           (value) => lyric = value,
         ),
-        const SizedBox(height: 16),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: saving
+                ? null
+                : () async {
+                    final result = await showLyricStudio(
+                      context,
+                      widget.model,
+                      widget.model.find(first.id) ?? first,
+                    );
+                    if (mounted && result != null)
+                      setState(() => lyric = result);
+                  },
+            icon: const Icon(Icons.lyrics_outlined),
+            label: const Text('搜索或制作歌词'),
+          ),
+        ),
         binding(
           '封面',
           catalog.covers,

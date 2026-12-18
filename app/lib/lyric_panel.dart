@@ -1,5 +1,6 @@
 // 文件名：lyric_panel.dart。功能：提供歌词设置、即时预览与逐行跳转。用途：在曲库及播放页共享桌面歌词控制。
 import 'lyric_browser.dart';
+import 'lyric_studio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'lyric_controller.dart';
 import 'lyric_painter.dart';
@@ -420,12 +421,21 @@ class SyncedLyrics extends StatelessWidget {
         stream: model.player.stream.position,
         builder: (context, snapshot) {
           final lines = model.lines;
-          if (lines.isEmpty)
+          if (lines.isEmpty) {
+            final song = model.current;
             return Center(
-              child: Text(
-                '歌词 · ${model.current?.lyric(model.catalog!.lyrics).reason ?? '暂无歌曲'}',
-              ),
+              child: song == null
+                  ? const Text('歌词 · 暂无歌曲')
+                  : FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => showLyricStudio(context, model, song),
+                        icon: const Icon(Icons.lyrics_outlined),
+                        label: const Text('搜索或制作歌词'),
+                      ),
+                    ),
             );
+          }
           final request = model.request;
           final seek = model.seekTicket;
           return LyricBrowser(

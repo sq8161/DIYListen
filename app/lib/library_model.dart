@@ -18,6 +18,7 @@ import 'listening.dart';
 import 'table_settings.dart';
 import 'tag_write.dart';
 import 'lyrics.dart';
+import 'lyric_workshop.dart';
 import 'playback.dart';
 import 'playback_store.dart';
 
@@ -989,6 +990,56 @@ class LibraryModel extends ChangeNotifier {
       notifyListeners();
     } catch (error) {
       showError(error);
+    }
+  }
+
+  // 在扫描间隙另存歌词，只修改绑定字段，防止旧草稿覆盖其他属性或误绑到替换后的音频。
+  Future<String> bindLyrics(Track original, String contents) async {
+    if (writing) throw StateError('正在保存，请稍后重试');
+    writing = true;
+    monitor.suspended = true;
+    try {
+      while (monitor.busy && !closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      if (closed) throw StateError('项目已关闭');
+      final song = store!.track(original.id);
+      final library = catalog!;
+      final index = library.tracks.indexWhere((item) => item.id == song.id);
+      if (index < 0 ||
+          song.digest != original.digest ||
+          song.file != original.file ||
+          song.manualLyric != original.manualLyric ||
+          !File(path.join(root, song.file)).existsSync()) {
+        throw StateError('歌曲或绑定已变化，请重新打开歌词工坊');
+      }
+      final relative = saveLyricCopy(root, song, contents);
+      try {
+        store!.db.execute(
+          'INSERT INTO preferences(track_id,lyric) VALUES(?,?) ON CONFLICT(track_id) DO UPDATE SET lyric=excluded.lyric',
+          [song.id, relative],
+        );
+      } catch (_) {
+        throw StateError('文件已另存到$relative，但未能绑定，请在歌曲属性中手动选择');
+      }
+      final updated = store!.track(song.id);
+      library.tracks[index] = updated;
+      tracksById[song.id] = updated;
+      catalog = Catalog(
+        library.tracks,
+        library.covers,
+        ResourceIndex({...library.lyrics.files, relative}),
+        library.warnings,
+      );
+      invalidateLibrary();
+      if (current?.id == song.id) {
+        current = updated;
+        loadLyrics();
+      }
+      notifyListeners();
+      return relative;
+    } finally {
+      resumeAfterWrite();
     }
   }
 

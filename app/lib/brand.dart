@@ -47,3 +47,75 @@ Widget listenMark(double size) => Semantics(
   label: 'DIYListen',
   child: CustomPaint(size: Size.square(size), painter: const ListenMark()),
 );
+
+// 缺少封面时按容器尺寸绘制青蓝唱片，避免分发额外的位图或向用户曲库写入占位文件。
+class DefaultArtwork extends StatelessWidget {
+  // 列表缩略图、播放页和加载失败共用一个可缩放的封面。
+  const DefaultArtwork({super.key});
+  // 深色唱片与浅色渐变背景保证缩小后也能识别中心标志。
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'DIYListen默认封面',
+    child: DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xff91f1d7), Color(0xff4683b2), Color(0xff17233f)],
+        ),
+      ),
+      child: FractionallySizedBox(
+        widthFactor: .78,
+        heightFactor: .78,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: SweepGradient(
+              colors: [
+                Color(0xff101929),
+                Color(0xff405269),
+                Color(0xff091522),
+                Color(0xff1c2c40),
+                Color(0xff415664),
+                Color(0xff0b1928),
+                Color(0xff101929),
+              ],
+            ),
+            boxShadow: [
+              BoxShadow(
+                blurRadius: 12,
+                offset: Offset(2, 6),
+                color: Color(0x55081628),
+              ),
+            ],
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            fit: StackFit.expand,
+            children: [
+              for (final scale in [.95, .88, .79, .74, .63, .57])
+                FractionallySizedBox(
+                  widthFactor: scale,
+                  heightFactor: scale,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0x28adcbe2),
+                        width: .7,
+                      ),
+                    ),
+                  ),
+                ),
+              const FractionallySizedBox(
+                widthFactor: .42,
+                heightFactor: .42,
+                child: ClipOval(child: CustomPaint(painter: ListenMark())),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}

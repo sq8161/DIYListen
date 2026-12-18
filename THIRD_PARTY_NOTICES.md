@@ -10,6 +10,11 @@ DIYListen的原创代码由sq8161于2026年按GPL-3.0-only发布。完整条款�
 - [版本发布页](https://github.com/sq8161/DIYListen/releases)提供对应版本的源码归档。文件名以`Sources.zip`结尾，包含项目源码、依赖源码、构建脚本、补丁、版本依据和SHA-256清单。GitHub自动生成的仓库源码压缩包只含仓库文件。
 - 音频后端使用独立的`libmpv-2.dll`。DIYListen不限制为调试修改而进行的逆向工程。退出播放器后，可在副本中替换接口兼容的库进行测试。若更换静态链接的组件，请按源码归档中的上游脚本重新构建该DLL。
 
+## 歌词工坊的可选服务和组件
+
+- 在线搜索使用[LRCLIB公开接口](https://lrclib.net/docs)。未随安装包提供任何歌词。歌词内容的权利归其各自权利人。
+- 本地中文对齐由用户按需从上游下载[sherpa-onnx v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4)的Windows x64运行库及[zh-aishell3-pinyin模型](https://github.com/k2-fsa/sherpa-onnx/releases/tag/fa-models)。这些可选文件不包含在安装包和便携包中。运行库、模型及其依赖的条款见各上游项目，包括[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4)、[ONNX Runtime](https://github.com/microsoft/onnxruntime)和[中文对齐模型说明](https://github.com/lars76/forced-alignment-chinese)。
+
 ## Windows运行文件
 
 | 文件或资源 | 来源与许可 |

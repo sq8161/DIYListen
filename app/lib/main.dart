@@ -834,7 +834,7 @@ class _ListenAppState extends State<ListenApp> {
           child: match.reason == '内嵌封面'
               ? embeddedImage(track, size)
               : file == null
-              ? const Icon(Icons.album)
+              ? const DefaultArtwork()
               : Image.file(
                   File(path.join(model.root, file)),
                   key: ValueKey((file, model.coverVersions[file])),
@@ -866,7 +866,7 @@ class _ListenAppState extends State<ListenApp> {
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         return bytes == null
-            ? const Icon(Icons.album)
+            ? const DefaultArtwork()
             : Image.memory(
                 bytes,
                 fit: BoxFit.cover,
@@ -879,7 +879,7 @@ class _ListenAppState extends State<ListenApp> {
 
   // 文件损坏或在监控间隙消失时仍保留播放入口。
   Widget coverError(BuildContext context, Object error, StackTrace? trace) =>
-      const Icon(Icons.album);
+      const DefaultArtwork();
   // 新建与编辑共用一份草稿，避免对话框取消时留下空库。
   Future<void> editLibrary(
     BuildContext context, [

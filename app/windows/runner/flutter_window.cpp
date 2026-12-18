@@ -201,14 +201,20 @@ void FlutterWindow::BindDesktop() {
       result->Success(Value(reinterpret_cast<INT_PTR>(opened) > 32));
       return;
     }
-    // 只接收真实文件系统目录，取消与读取失败分别反馈给Flutter。
-    if (call.method_name() == "folder") {
+    // 复用系统选择器，歌词导入只读取指定的文本文件，不增加监控目录。
+    if (call.method_name() == "folder" || call.method_name() == "lyricFile") {
+      const bool lyrics = call.method_name() == "lyricFile";
       Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
       HRESULT status = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
           CLSCTX_INPROC_SERVER, IID_PPV_ARGS(picker.GetAddressOf()));
       if (SUCCEEDED(status)) {
-        status = picker->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
-                                    FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
+        status = picker->SetOptions((lyrics ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
+                                    FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                                    FOS_DONTADDTORECENT);
+      }
+      if (SUCCEEDED(status) && lyrics) {
+        const COMDLG_FILTERSPEC filter = {L"歌词或纯文本", L"*.lrc;*.txt"};
+        status = picker->SetFileTypes(1, &filter);
       }
       if (SUCCEEDED(status)) status = picker->Show(GetHandle());
       if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
@@ -222,7 +228,7 @@ void FlutterWindow::BindDesktop() {
       if (SUCCEEDED(status) && folder) {
         result->Success(Value(Utf8FromUtf16(folder)));
       } else {
-        result->Error("folder", "系统无法读取所选目录");
+        result->Error(call.method_name(), "系统无法读取所选路径");
       }
       CoTaskMemFree(folder);
       return;

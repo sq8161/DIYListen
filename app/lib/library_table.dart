@@ -11,6 +11,7 @@ import 'library_model.dart';
 import 'playback_bar.dart';
 import 'table_settings.dart';
 import 'track_editor.dart';
+import 'lyric_studio.dart';
 
 class LibraryTable extends StatefulWidget {
   final LibraryModel model;
@@ -158,6 +159,7 @@ class _LibraryTableState extends State<LibraryTable> {
 
   // 右键和行尾按钮共用操作，对多选只执行明确选择的批量命令。
   List<PopupMenuEntry<String>> actions(Track song) => [
+    const PopupMenuItem(value: 'lyrics', child: Text('歌词工坊')),
     const PopupMenuItem(value: 'edit', child: Text('编辑属性')),
     if (selected.length > 1 && selected.contains(song.id))
       PopupMenuItem(value: 'batch', child: Text('批量编辑（${selected.length}首）')),
@@ -227,6 +229,10 @@ class _LibraryTableState extends State<LibraryTable> {
           );
         }
       }
+      return;
+    }
+    if (action == 'lyrics') {
+      showLyricStudio(context, model, song);
       return;
     }
     if (action == 'edit') {
@@ -873,6 +879,7 @@ Future<void> resourceReport(BuildContext context, LibraryModel model) async {
       lyrics.remove(lyric.file);
     }
   }
+  bool batch = false;
   final selection = await showDialog<Track>(
     context: context,
     builder: (context) => AlertDialog(
@@ -883,6 +890,15 @@ Future<void> resourceReport(BuildContext context, LibraryModel model) async {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (noLyric.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () {
+                    batch = true;
+                    Navigator.pop(context);
+                  },
+                  icon: const Icon(Icons.manage_search),
+                  label: Text('批量查找缺失歌词（${noLyric.length}）'),
+                ),
               for (final group in {'无歌词': noLyric, '无封面': noCover}.entries)
                 ExpansionTile(
                   title: Text('${group.key} · ${group.value.length}'),
@@ -915,6 +931,7 @@ Future<void> resourceReport(BuildContext context, LibraryModel model) async {
       ],
     ),
   );
+  if (batch && context.mounted) await batchLyrics(context, model, noLyric);
   if (selection != null && context.mounted)
     await editTracks(context, model, [selection]);
 }

@@ -92,8 +92,34 @@ Future<void> verifyProject() async {
     print(
       '${song.file} | ${song.album} | ${cover.reason} ${cover.file} | ${lyric.reason} ${lyric.file}',
     );
-    expect(cover.file, isNotNull, reason: song.file);
-    expect(lyric.file, isNotNull, reason: song.file);
+    // 缺少外部资源是有效输入。用磁盘文件独立核对名称，避免匹配回归被误判为缺失。
+    for (final (match, resource, keys) in [
+      (cover, catalog.covers, song.coverKeys),
+      (lyric, catalog.lyrics, song.lyricKeys),
+    ]) {
+      final candidates = keys.values
+          .map(
+            (names) => resource.files
+                .where(
+                  (file) => names
+                      .map(keyOf)
+                      .contains(keyOf(path.basenameWithoutExtension(file))),
+                )
+                .toList(),
+          )
+          .firstWhere((files) => files.isNotEmpty, orElse: () => []);
+      expect(
+        match.file,
+        candidates.length == 1 ? candidates.single : null,
+        reason: song.file,
+      );
+      if (candidates.isEmpty)
+        expect(
+          match.reason,
+          resource == catalog.covers && song.raw['art'] == '1' ? '内嵌封面' : '未匹配',
+        );
+    }
+    if (lyric.file == null) continue;
     final lines = parseLrc(
       File(path.join(root, lyric.file!)).readAsStringSync(),
     );

@@ -36,6 +36,11 @@ typedef SampleRequest = ({String library, String file, int durationMs});
 
 // 使用单独的libmpv实例输出限长原始PCM。隔离区只返回增益，不向主界面传递大块音频。
 double analyzeSong(SampleRequest request) {
+  return estimateGain(decodeSamples(request));
+}
+
+// 音量分析只取中段；波形与歌词对齐需要从零点开始的16kHz单声道，复用同一套静音解码及资源释放。
+Int16List decodeSamples(SampleRequest request, {bool lyrics = false}) {
   final library = DynamicLibrary.open(request.library);
   final create = library
       .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
@@ -89,10 +94,10 @@ double analyzeSong(SampleRequest request) {
           'ao-pcm-waveheader': 'no',
           'ao-pcm-file': pcm.path,
           'audio-format': 's16',
-          'audio-channels': 'stereo',
-          'audio-samplerate': '44100',
-          'start': '$offset',
-          'length': '45',
+          'audio-channels': lyrics ? 'mono' : 'stereo',
+          'audio-samplerate': lyrics ? '16000' : '44100',
+          'start': lyrics ? '0' : '$offset',
+          'length': lyrics ? '1201' : '45',
           'volume': '100',
           'replaygain': 'no',
         };
@@ -116,7 +121,8 @@ double analyzeSong(SampleRequest request) {
         // mpv_event的首字段是事件类型。只等当前文件结束，损坏文件或设备异常时限制等待时间。
         const endFile = 7;
         while (wait(context, .15).value != endFile) {
-          if (clock.elapsed.inSeconds >= 20) throw StateError('静音采样超时');
+          if (clock.elapsed.inSeconds >= (lyrics ? 90 : 20))
+            throw StateError('静音采样超时');
         }
       });
     } finally {
@@ -124,9 +130,7 @@ double analyzeSong(SampleRequest request) {
     }
     if (!pcm.existsSync() || pcm.lengthSync() < 4) throw StateError('没有可分析的音频');
     final bytes = pcm.readAsBytesSync();
-    return estimateGain(
-      Int16List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 2),
-    );
+    return Int16List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 2);
   } finally {
     if (pcm.existsSync()) pcm.deleteSync();
     folder.deleteSync();
