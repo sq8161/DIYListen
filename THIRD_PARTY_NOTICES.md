@@ -12,8 +12,10 @@ DIYListen的原创代码由sq8161于2026年按GPL-3.0-only发布。完整条款�
 
 ## 歌词工坊的可选服务和组件
 
-- 在线搜索使用[LRCLIB公开接口](https://lrclib.net/docs)。未随安装包提供任何歌词。歌词内容的权利归其各自权利人。
+- 歌词检索使用[LRCLIB公开接口](https://lrclib.net/docs)和[lyrics.ovh](https://github.com/NTag/lyrics.ovh)。艺名及发行版本来自[MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API)，封面预览来自[Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API)。图片的使用和再分发需遵守各自的权利要求。未随安装包提供任何歌词。歌词内容的权利归其各自权利人。
 - 本地中文对齐由用户按需从上游下载[sherpa-onnx v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4)的Windows x64运行库及[zh-aishell3-pinyin模型](https://github.com/k2-fsa/sherpa-onnx/releases/tag/fa-models)。这些可选文件不包含在安装包和便携包中。运行库、模型及其依赖的条款见各上游项目，包括[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4)、[ONNX Runtime](https://github.com/microsoft/onnxruntime)和[中文对齐模型说明](https://github.com/lars76/forced-alignment-chinese)。
+
+- 可选人声分离使用[Spleeter](https://github.com/deezer/spleeter)，按需下载[sherpa-onnx双轨模型](https://github.com/k2-fsa/sherpa-onnx/releases/tag/source-separation-models)。模型文件、用户图像和歌词均不随程序分发。
 
 ## Windows运行文件
 

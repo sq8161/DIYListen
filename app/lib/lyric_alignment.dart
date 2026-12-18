@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as path;
 import 'loudness.dart';
+import 'vocal_separation.dart';
+import 'dart:isolate';
 import 'lyrics.dart';
 
 // 每个区间只取绝对峰值，跨隔离区仅传递绘制所需的少量浮点数。
@@ -52,8 +54,12 @@ const kitFiles = {
 };
 
 // 解压前验证归档，运行前逐文件校验，拒绝截断、替换或版本不匹配。
-bool validAlignmentKit(String directory) {
-  for (final entry in kitFiles.entries) {
+bool validAlignmentKit(String directory) => verifyModels(directory, kitFiles);
+// 单独检查可选组件，让未启用分离的用户只下载对齐器。
+bool validVocals(String directory) => verifyModels(directory, vocalFiles);
+// 每次启用时逐项验证，不仅凭目录是否存在判断安装成功。
+bool verifyModels(String directory, Map<String, String> files) {
+  for (final entry in files.entries) {
     final file = File(path.join(directory, entry.key));
     if (!file.existsSync() ||
         sha256.convert(file.readAsBytesSync()).toString() != entry.value)
@@ -66,8 +72,10 @@ bool validAlignmentKit(String directory) {
 Future<void> installAlignmentKit(
   HttpClient client,
   String home,
-  void Function(String) status,
-) async {
+  void Function(String) status, {
+  bool vocals = false,
+}) async {
+  final files = vocals ? vocalFiles : kitFiles;
   final directory = Directory(home);
   await directory.parent.create(recursive: true);
   final staging = await directory.parent.createTemp('align-');
@@ -77,9 +85,17 @@ Future<void> installAlignmentKit(
     'tar.exe',
   );
   try {
-    for (final model in [true, false]) {
-      final name = model ? acousticFolder : runtimeFolder;
-      final tag = model ? 'fa-models' : 'v2.0.4';
+    for (final model in vocals ? [true] : [true, false]) {
+      final name = vocals
+          ? vocalFolder
+          : model
+          ? acousticFolder
+          : runtimeFolder;
+      final tag = vocals
+          ? 'source-separation-models'
+          : model
+          ? 'fa-models'
+          : 'v2.0.4';
       final uri = Uri.https(
         'github.com',
         '/k2-fsa/sherpa-onnx/releases/download/$tag/$name.tar.bz2',
@@ -97,16 +113,22 @@ Future<void> installAlignmentKit(
           const Duration(seconds: 60),
         )) {
           size += chunk.length;
-          if (size > 34000000) throw const FormatException('下载大小异常');
+          if (size > 36000000) throw const FormatException('下载大小异常');
           sink.add(chunk);
           status(
-            '下载${model ? "中文模型" : "对齐引擎"} · ${(size / 1e6).toStringAsFixed(1)}MB',
+            '下载${vocals
+                ? "人声模型"
+                : model
+                ? "中文模型"
+                : "对齐引擎"} · ${(size / 1e6).toStringAsFixed(1)}MB',
           );
         }
       } finally {
         await sink.close();
       }
-      final checksum = model
+      final checksum = vocals
+          ? 'd54561979bd2e08a51e7dbd99ac36bb47564e089eefd403636dbca93e811bba2'
+          : model
           ? 'ed74fc6ab0bd051c24765dd79f5b28e83b95684e98940a3c42c86713c699d333'
           : '1499cb2ef70798fec2cd9061ef7d632b4cd437bb6505d253d19f8fa4156bba24';
       if ((await sha256.bind(archive.openRead()).first).toString() != checksum)
@@ -117,13 +139,13 @@ Future<void> installAlignmentKit(
         '-C',
         staging.path,
         if (!model) ...['--strip-components', '2'],
-        for (final file in kitFiles.keys)
+        for (final file in files.keys)
           if (file.contains('/') == model) model ? file : '$name/lib/$file',
       ]);
       if (result.exitCode != 0) throw StateError('Windows解压失败，请检查系统tar工具');
     }
-    if (!validAlignmentKit(staging.path)) throw StateError('模型文件不完整');
-    for (final file in kitFiles.keys) {
+    if (!verifyModels(staging.path, files)) throw StateError('模型文件不完整');
+    for (final file in files.keys) {
       final dest = File(path.join(directory.path, file));
       await dest.parent.create(recursive: true);
       await File(path.join(staging.path, file)).copy(dest.path);
@@ -261,20 +283,38 @@ typedef AlignmentJob = ({
 });
 
 // 对齐器按汉字建立时间轴，标点和空格附在相邻字上，保留用户输入的原始行和重复副歌。
-List<LyricLine> alignSong(AlignmentJob job) {
+List<LyricLine> alignSong(
+  AlignmentJob job, {
+  bool vocals = false,
+  SendPort? updates,
+  String? cancel,
+}) {
+  // 在模型分段边界检查取消信号，原生句柄始终通过finally正常释放。
+  void report(double progress) {
+    if (cancel != null && File(cancel).existsSync()) throw StateError('对齐已取消');
+    updates?.send(progress);
+  }
+
+  report(0);
   final han = RegExp(r'[\u3400-\u9fff]');
   if (job.lines.isEmpty || job.lines.any((line) => !han.hasMatch(line)))
     throw const FormatException('中文对齐要求每行含汉字，请移除空行、纯英文和说明行');
   final text = han.allMatches(job.lines.join()).map((m) => m[0]!).join();
   if (text.length > 3000) throw const FormatException('请分段处理，每次最多3000字');
   if (!validAlignmentKit(job.home)) throw StateError('中文对齐组件缺失或损坏，请重新下载');
-  final samples = decodeSamples(job.audio, lyrics: true);
+  var samples = decodeSamples(job.audio, lyrics: true);
+  if (vocals) {
+    if (!validVocals(job.home)) throw StateError('请先安装人声模型');
+    samples = separateVocals(job.home, samples, (ratio) => report(ratio * .45));
+  }
+  final estimated = <int>{};
   final first = job.start * 16,
       last = math.min(samples.length, (job.end ?? 1200000) * 16);
   if (first < 0 || last - first < 16000 || last - first < text.length * 640)
     throw const FormatException('选定区间过短，请核对起止时间');
   // 手动标记的行首是可靠锚点。相邻锚点之间按字数估计短片段边界，避免长间奏耗尽解码路径。
   final limits = {0: job.start, ...job.anchors, job.lines.length: last ~/ 16};
+  if (limits[0]! < job.start) limits[0] = job.start;
   final indices = limits.keys.toList()..sort();
   final marks = <int>[];
   for (int k = 1; k < indices.length; k++) {
@@ -285,18 +325,31 @@ List<LyricLine> alignSong(AlignmentJob job) {
         .map((s) => han.allMatches(s).length)
         .toList();
     final total = counts.reduce((a, b) => a + b);
-    if (start < 0 || end - start < total * 50 || end > last ~/ 16)
+    if (start < job.start || end - start < total * 50 || end > last ~/ 16)
       throw const FormatException('标记区间过短或顺序错误，请检查起止时间和手动标记');
-    int taken = 0, chunk = 0;
+    final active = singingFrames(samples, start, end);
+    final enough = active.length >= total;
+    // 按实际有声区间分配字数。用户给出的行首仍是确定的约束。
+    int boundary(int count) {
+      if (!enough || count == 0 && job.anchors.containsKey(left))
+        return start + count * (end - start) ~/ total;
+      if (count == total) return math.min(end, active.last + 200);
+      return active[count * active.length ~/ total];
+    }
+
+    int taken = 0, chunk = 0, firstLine = left;
     for (int i = 0; i < counts.length; i++) {
       chunk += counts[i];
       if (chunk < 32 &&
           i < counts.length - 1 &&
           chunk * (end - start) < 18000 * total)
         continue;
-      final begin = start + taken * (end - start) ~/ total;
+      report(
+        (vocals ? 0.45 : 0) + (vocals ? 0.55 : 1) * marks.length / text.length,
+      );
+      final begin = boundary(taken);
       taken += chunk;
-      final finish = start + taken * (end - start) ~/ total;
+      final finish = boundary(taken);
       final local = finish - begin < 350
           ? <int>[]
           : alignCharacters(
@@ -309,10 +362,15 @@ List<LyricLine> alignSong(AlignmentJob job) {
       if (local.length != chunk ||
           local.last >= finish - begin ||
           local.last - local.first < (finish - begin) * .35) {
+        for (int row = firstLine; row <= i + left; row++) {
+          estimated.add(row);
+        }
         local.clear();
         for (int n = 0; n < chunk; n++) {
-          final center = begin + (finish - begin) * n ~/ chunk;
-          final radius = math.min(180, (finish - begin) ~/ (chunk * 3));
+          final center = enough
+              ? boundary(taken - chunk + n)
+              : begin + (finish - begin) * n ~/ chunk;
+          final radius = math.min(40, (finish - begin) ~/ (chunk * 3));
           var best = center;
           var score = 0.0;
           for (
@@ -330,11 +388,12 @@ List<LyricLine> alignSong(AlignmentJob job) {
               score = change;
             }
           }
-          local.add(best - begin);
+          local.add(math.max(local.isEmpty ? 0 : local.last + 1, best - begin));
         }
       }
       if (taken == chunk && job.anchors.containsKey(left)) local[0] = 0;
       marks.addAll(local.map((value) => value + begin));
+      firstLine = left + i + 1;
       chunk = 0;
     }
   }
@@ -348,7 +407,16 @@ List<LyricLine> alignSong(AlignmentJob job) {
       final to = i + 1 == letters.length ? line.length : letters[i + 1].start;
       words.add((start: marks[cursor++], text: line.substring(from, to)));
     }
-    output.add(LyricLine(words.first.start, line, words));
+    output.add(
+      LyricLine(
+        words.first.start,
+        line,
+        words,
+        null,
+        estimated.contains(output.length),
+      ),
+    );
   }
+  report(1);
   return output;
 }

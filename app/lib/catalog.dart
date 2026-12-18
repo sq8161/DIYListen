@@ -59,6 +59,12 @@ class ResourceIndex {
         if (name.trim().isNotEmpty)
           found.addAll(entries[keyOf(name)] ?? const []);
       }
+      // 同名TXT作为制作素材，优先使用已经打轴的LRC，手动指定仍按原路径。
+      if (found.any((file) => path.extension(file).toLowerCase() == '.lrc')) {
+        found.removeWhere(
+          (file) => path.extension(file).toLowerCase() == '.txt',
+        );
+      }
       if (found.length > 1) return (file: null, reason: '${level.key}重名，需手选');
       if (found.isNotEmpty) return (file: found.first, reason: level.key);
     }
@@ -123,7 +129,7 @@ class Catalog {
 const formats = {
   'music': {'.mp3', '.flac', '.ogg', '.m4a', '.wav', '.aac', '.opus'},
   'cover': {'.jpg', '.jpeg', '.webp', '.png'},
-  'lyric': {'.lrc'},
+  'lyric': {'.lrc', '.txt'},
 };
 
 // 路径与标签分开处理，扫描器只为新增或修改的音频调用该函数。

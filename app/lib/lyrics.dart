@@ -5,10 +5,19 @@ class LyricLine {
   final int start;
   final String text;
   final List<TimedPart> parts;
+  final int? end;
+  final bool estimated;
   // 保留原始分段，便于区分重复副歌的行首时间和行内的逐字时间。
-  LyricLine(this.start, this.text, [this.parts = const []]);
+  LyricLine(
+    this.start,
+    this.text, [
+    this.parts = const [],
+    this.end,
+    this.estimated = false,
+  ]);
   // 返回当前已唱的字符比例。带行内标记的部分只在相邻标记间插值。
   double progress(int position, int next) {
+    if (end != null) next = next.clamp(start, end!);
     if (position < start || text.isEmpty) return 0;
     if (position >= next) return 1;
     if (parts.isEmpty) return (position - start) / (next - start);
@@ -74,6 +83,20 @@ List<LyricLine> parseLrc(String source) {
       for (final part in parts)
         result.add(LyricLine(part.start, parts.last.text.trim()));
     }
+  }
+  // 额外属性用独立元数据保存。普通LRC播放器可跳过，延迟校准与逐字进度仍使用标准标签。
+  final attributes = RegExp(r'^\[dl:(\d+),(\d+),([01])\]\r?$', multiLine: true);
+  for (final tag in attributes.allMatches(source)) {
+    final index = int.tryParse(tag[1]!);
+    if (index == null || index >= result.length) continue;
+    final line = result[index], end = int.tryParse(tag[2]!) ?? 0;
+    result[index] = LyricLine(
+      line.start,
+      line.text,
+      line.parts,
+      end > line.start ? end : null,
+      tag[3] == '1',
+    );
   }
   result.sort(byStart);
   return result;

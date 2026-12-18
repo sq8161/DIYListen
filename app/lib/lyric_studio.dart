@@ -1,12 +1,17 @@
 // 文件名：lyric_studio.dart。功能：检索、试听和编辑歌词时间轴。用途：让缺词歌曲通过同一个草稿完成预览和绑定。
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'lyric_timeline.dart';
+import 'resource_search.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' show Player, Media;
 import 'package:path/path.dart' as path;
 import 'catalog.dart';
+import 'cover_search.dart' show recordTask;
 import 'desktop_settings.dart';
 import 'library_model.dart';
 
@@ -55,6 +60,7 @@ class _StudioState extends State<LyricStudio> {
   Player? preview;
   StreamSubscription<Duration>? positions;
   StreamSubscription<bool>? playing;
+  StreamSubscription<bool>? completion;
   int? resumeTicket;
   int position = 0, begin = 0;
   int? end;
@@ -65,7 +71,7 @@ class _StudioState extends State<LyricStudio> {
       enhanced = true,
       aligning = false;
   String message = '点击歌词选行，按Enter标记时间，按空格试听';
-  String hint = '仅发送歌名和歌手，不上传音频';
+  String hint = 'LRCLIB、lyrics.ovh、MusicBrainz · 仅发送歌名和歌手';
   // 读取当前草稿的不可变行，历史回退不会影响其他窗口。
   List<LyricLine> get lines => draft.frame.lines;
   // 当前行与播放器位置分离，方便等待下一句起唱。
@@ -89,6 +95,7 @@ class _StudioState extends State<LyricStudio> {
         message = '无法读取当前歌词，可以另存新文件';
       }
     }
+    restore();
     loadWave();
   }
 
@@ -124,11 +131,32 @@ class _StudioState extends State<LyricStudio> {
         if (!mounted) return;
         positions = player.stream.position.listen((time) {
           if (!mounted) return;
+          if (loop &&
+              running &&
+              !loading &&
+              lines.isNotEmpty &&
+              lines[index].start >= 0 &&
+              time.inMilliseconds >= lineEnd(lines, index, length)) {
+            unawaited(listen(seek: lines[index].start));
+            return;
+          }
           final duration = player.state.duration.inMilliseconds;
           setState(() {
             if (duration > 0) length = duration;
             position = time.inMilliseconds;
           });
+        });
+        // 末句可能先收到播放完成事件，此时从当前行恢复循环。
+        completion = player.stream.completed.listen((done) async {
+          if (!mounted ||
+              !done ||
+              !loop ||
+              loading ||
+              lines.isEmpty ||
+              lines[index].start < 0)
+            return;
+          await listen(seek: lines[index].start);
+          if (mounted && loop && !player.state.playing) await player.play();
         });
         playing = player.stream.playing.listen((value) {
           if (mounted) setState(() => running = value);
@@ -153,11 +181,14 @@ class _StudioState extends State<LyricStudio> {
     final model = widget.model;
     positions?.cancel();
     playing?.cancel();
+    completion?.cancel();
     preview?.dispose();
     if (!model.closed &&
         resumeTicket == model.request &&
         !model.player.state.playing)
       unawaited(model.player.play());
+    ticker?.cancel();
+    download?.close(force: true);
     search.close();
     keys.dispose();
     scroll.dispose();
@@ -168,6 +199,7 @@ class _StudioState extends State<LyricStudio> {
 
   // 打轴和撤销后让选中行留在视口中部，避免每个播放帧强制滚动。
   void reveal() {
+    checkpoint();
     keys.requestFocus();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !scroll.hasClients) return;
@@ -189,7 +221,10 @@ class _StudioState extends State<LyricStudio> {
       if (mounted)
         setState(() {
           matches = found;
-          hint = found.isEmpty
+          recordTask('查词 · ${widget.song.title} · ${found.length}项');
+          hint = search.warnings.isNotEmpty
+              ? '共${found.length}项 · ${search.warnings.join("、")}'
+              : found.isEmpty
               ? '未找到，试试修改歌名或粘贴文本'
               : '${found.length}个候选，点击预览并核对版本';
         });
@@ -211,6 +246,8 @@ class _StudioState extends State<LyricStudio> {
       final parsed = draftLines(source);
       if (parsed.isEmpty) throw const FormatException('没有可用歌词');
       setState(() {
+        anchor = null;
+        loop = false;
         draft.replace(parsed, origin: origin);
         message = parsed.any((l) => l.start < 0)
             ? '纯文本可自动对齐，也可以在每句起唱时按Enter'
@@ -284,7 +321,8 @@ class _StudioState extends State<LyricStudio> {
         ],
       ),
     );
-    if (mounted && result != null) useText(result, null);
+    if (mounted && result != null && result != lyricText(lines))
+      useText(result, null);
     await Future<void>.delayed(const Duration(milliseconds: 400));
     input.dispose();
   }
@@ -310,77 +348,341 @@ class _StudioState extends State<LyricStudio> {
       ) ??
       false;
 
-  // 仅将已有文字与本地音频对齐。使用已有的行时间约束片段，生成结果须试听。
+  DraftStore? autosave;
+  int? anchor;
+  bool loop = false, vocals = false, cancelled = false;
+  double progress = 0;
+  Timer? ticker;
+  Directory? work;
+  HttpClient? download;
+  // 按住Shift选择连续行，区间编辑与局部对齐使用同一范围。
+  (int, int) get range => anchor == null || anchor! >= lines.length
+      ? (index, index)
+      : (math.min(anchor!, index), math.max(anchor!, index));
+
+  // 防止旧版本的绑定被自动替换，恢复只载入内存草稿。
+  void restore() {
+    if (widget.song.id <= 0) return;
+    try {
+      autosave = DraftStore(widget.model.store!.db);
+      final saved = autosave!.read(widget.song.id, widget.song.digest);
+      if (saved != null) {
+        draft.replace(saved.lines, cursor: saved.cursor, origin: saved.origin);
+        message = '已恢复未完成草稿，可撤销恢复到原绑定';
+        reveal();
+      }
+    } catch (_) {
+      message = '无法恢复草稿，当前歌词仍可编辑';
+    }
+  }
+
+  // 所有修改完成后同步写入项目数据库，正式文件仅由保存动作生成。
+  void checkpoint() {
+    try {
+      if (draft.past.isEmpty) {
+        autosave?.clear(widget.song.id);
+      } else {
+        autosave?.write(widget.song.id, widget.song.digest, draft.frame);
+      }
+    } catch (_) {
+      setState(() => message = '草稿保存失败，请及时另存歌词');
+    }
+  }
+
+  // 一次界面修改只记录一次撤销操作。
+  void commitLines(List<LyricLine> replacement, int cursor) {
+    if (busy) return;
+    setState(() {
+      draft.replace(
+        replacement,
+        cursor: cursor.clamp(0, math.max(0, replacement.length - 1)),
+        origin: draft.frame.origin,
+      );
+      anchor = null;
+      loop = false;
+    });
+    reveal();
+  }
+
+  // 双击单句修订内容，插入行默认待标记；拆分位置由文字光标确定。
+  Future<void> revise(int i, {bool insert = false}) async {
+    final line = insert ? LyricLine(-1, '') : lines[i];
+    final input = TextEditingController(text: line.text);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(insert ? '插入新句' : '编辑第${i + 1}句'),
+        content: SizedBox(
+          width: 450,
+          child: TextField(
+            autofocus: true,
+            controller: input,
+            decoration: const InputDecoration(hintText: '请输入一句歌词'),
+          ),
+        ),
+        actions: [
+          if (!insert)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 'split'),
+              child: const Text('从光标拆分'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 'edit'),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    if (action == null || !mounted) return;
+    try {
+      final text = input.text.trim();
+      if (text.isEmpty) throw const FormatException('歌词不能为空');
+      final edited = LyricLine(
+        line.start,
+        text,
+        line.text == text ? line.parts : [],
+        line.end,
+        false,
+      );
+      final copy = [...lines]..replaceRange(i, insert ? i : i + 1, [edited]);
+      commitLines(
+        action == 'split'
+            ? splitLine(copy, i, input.selection.extentOffset, length)
+            : copy,
+        i,
+      );
+    } on FormatException catch (error) {
+      setState(() => message = error.message);
+    }
+  }
+
+  // 左右键只微调当前行，菜单支持输入精确的整段偏移量。
+  Future<void> operation(String action) async {
+    final (first, last) = range;
+    if (action == 'insert') {
+      await revise(lines.isEmpty ? 0 : index + 1, insert: true);
+      return;
+    }
+    if (lines.isEmpty) return;
+    if (action == 'delete') {
+      commitLines([...lines]..removeRange(first, last + 1), first);
+      return;
+    }
+    if (action == 'merge') {
+      final stop = first == last ? first + 1 : last;
+      if (stop >= lines.length) return;
+      final text = lines.sublist(first, stop + 1).map((l) => l.text).join(' ');
+      commitLines(
+        [...lines]..replaceRange(first, stop + 1, [
+          LyricLine(lines[first].start, text, [], lines[stop].end),
+        ]),
+        first,
+      );
+      return;
+    }
+    if (action == 'confirm') {
+      commitLines([
+        for (final (j, line) in lines.indexed)
+          if (j >= first && j <= last)
+            LyricLine(line.start, line.text, line.parts, line.end)
+          else
+            line,
+      ], first);
+      return;
+    }
+    if (action == 'convert') {
+      commitLines([
+        for (final line in lines)
+          LyricLine(
+            line.start,
+            chinese(line.text),
+            [
+              for (final part in line.parts)
+                (start: part.start, text: chinese(part.text)),
+            ],
+            line.end,
+            line.estimated,
+          ),
+      ], index);
+      return;
+    }
+    final input = TextEditingController(text: '100');
+    final amount = await showDialog<int>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(action == 'all' ? '整首偏移' : '第${first + 1}至${last + 1}句偏移'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '毫秒，负数提前'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, int.tryParse(input.text)),
+            child: const Text('应用'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || amount == null) return;
+    try {
+      commitLines(
+        moveRange(
+          lines,
+          action == 'all' ? 0 : first,
+          action == 'all' ? lines.length - 1 : last,
+          amount,
+          length,
+        ),
+        index,
+      );
+    } on FormatException catch (error) {
+      setState(() => message = error.message);
+    }
+  }
+
+  // 开启后从当前句起点试听，结束由播放时钟触发回跳。
+  Future<void> repeat() async {
+    if (loop) {
+      setState(() => loop = false);
+      return;
+    }
+    if (lines.isEmpty || lines[index].start < 0) return;
+    await listen(seek: lines[index].start);
+    if (!mounted) return;
+    setState(() => loop = true);
+    if (!running) await listen();
+  }
+
+  // 下载立即关闭连接，声学模型则在当前片段完成后安全释放。
+  void cancelJob() {
+    cancelled = true;
+    download?.close(force: true);
+    if (work != null)
+      File(path.join(work!.path, 'cancel')).writeAsStringSync('1');
+    setState(() => message = '正在取消，等待当前片段释放…');
+  }
+
+  // 使用明确选区时只替换这些句子，邻句起点作为片段边界。
   Future<void> align() async {
     if (lines.isEmpty || busy) return;
     if (!Platform.isWindows || length > 1200000) {
-      setState(() => message = '自动对齐支持Windows上20分钟以内的中文歌曲');
+      setState(() => message = '对齐支持Windows上20分钟以内的歌曲');
+      return;
+    }
+    final (first, last) = anchor == null ? (0, lines.length - 1) : range;
+    final selected = lines.sublist(first, last + 1);
+    final start = first == 0 ? begin : lines[first].start;
+    final stop = last + 1 < lines.length ? lines[last + 1].start : end;
+    if (start < 0 || (stop != null && stop <= start)) {
+      setState(() => message = '请先标记选区首句和下一段的起点');
       return;
     }
     setState(() {
-      busy = true;
-      aligning = true;
-      message = '检查中文对齐组件…';
+      busy = aligning = true;
+      cancelled = false;
+      progress = 0;
+      message = '检查本地模型…';
     });
+    final port = ReceivePort();
     try {
       final home = alignmentHome();
-      if (!await compute(validAlignmentKit, home)) {
-        if (!mounted ||
+      for (final separate in [false, if (vocals) true]) {
+        if (await compute(separate ? validVocals : validAlignmentKit, home))
+          continue;
+        if (cancelled ||
+            !mounted ||
             !await confirm(
-              '下载中文对齐组件？',
-              '首次使用需从GitHub下载约60MB的sherpa-onnx和普通话模型，保存在本机。仅在本地处理音频。伴奏、间奏可能导致偏差，请试听校正。',
+              '下载${separate ? "人声分离" : "中文对齐"}组件？',
+              '从GitHub下载约${separate ? 35 : 60}MB，音频只在本机处理。',
               '下载并校验',
             )) {
-          if (mounted) setState(() => message = '已取消，仍可手动打轴');
-          return;
+          throw StateError('已取消');
         }
-        final client = await lyricClient();
+        download = await lyricClient();
         try {
-          String last = '';
-          await installAlignmentKit(client, home, (status) {
-            if (status != last && mounted)
-              setState(() => message = last = status);
-          });
+          await installAlignmentKit(download!, home, (status) {
+            if (mounted && message != status) setState(() => message = status);
+          }, vocals: separate);
         } finally {
-          client.close(force: true);
+          download?.close(force: true);
+          download = null;
         }
       }
-      if (!mounted) return;
-      setState(() => message = '正在本机分析音频，生成中文逐字草稿…');
+      if (!mounted || cancelled) return;
+      final session = work = Directory.systemTemp.createTempSync(
+        'diylisten-sync-',
+      );
+      final signal = path.join(session.path, 'cancel');
+      final clock = Stopwatch()..start();
+      final isolatePort = port.sendPort;
+      port.listen((value) {
+        progress = value as double;
+      });
+      final separate = vocals;
+      ticker = Timer.periodic(const Duration(milliseconds: 350), (_) {
+        if (mounted && !cancelled)
+          setState(
+            () => message =
+                '${separate && progress < .45 ? "分离人声" : "中文对齐"} · ${(progress * 100).round()}% · ${clock.elapsed.inSeconds}秒',
+          );
+      });
       final AlignmentJob job = (
         home: home,
         audio: audio,
-        lines: lines.map((l) => l.text).toList(),
-        start: begin,
-        end: end,
+        start: start,
+        end: stop,
+        lines: selected.map((l) => l.text).toList(),
         anchors: {
-          for (final (i, line) in lines.indexed)
-            if (line.start >= 0) i: line.start,
+          for (final (i, line) in selected.indexed)
+            if (line.start >= 0 && (anchor == null || i == 0)) i: line.start,
         },
       );
-      final aligned = await compute(alignSong, job);
-      if (mounted) {
-        setState(() {
-          draft.replace(aligned, origin: draft.frame.origin);
-          enhanced = true;
-          message = '已生成估算时间，请逐段试听。偏差较大时撤销并先标记各段首句';
-        });
-        reveal();
-      }
+      final result = await runLocalAlignment(
+        job,
+        separate,
+        isolatePort,
+        signal,
+      );
+      if (!mounted || cancelled) return;
+      setState(() {
+        draft.replace(
+          [...lines]..replaceRange(first, last + 1, result),
+          cursor: first,
+          origin: draft.frame.origin,
+        );
+        enhanced = true;
+        anchor = null;
+        message =
+            '已处理${result.length}句，${result.where((l) => l.estimated).length}句采用估算，请试听校正';
+      });
+      reveal();
     } catch (error) {
       if (mounted)
         setState(
-          () => message = error is FormatException
+          () => message = cancelled
+              ? '已取消，原草稿保留'
+              : error is FormatException
               ? error.message
-              : error is StateError
-              ? '${error.message}'
-              : '对齐失败，请检查网络、磁盘和音频文件',
+              : '$error',
         );
     } finally {
+      port.close();
+      ticker?.cancel();
+      work?.deleteSync(recursive: true);
+      work = null;
       if (mounted)
         setState(() {
-          busy = false;
-          aligning = false;
+          busy = aligning = false;
+          if (cancelled) message = '已取消，原草稿保留';
         });
     }
   }
@@ -390,6 +692,8 @@ class _StudioState extends State<LyricStudio> {
     if (busy || lines.isEmpty) return;
     try {
       setState(() {
+        anchor = null;
+        loop = false;
         final old = lines[index].start;
         final time = shift == null
             ? position
@@ -410,6 +714,8 @@ class _StudioState extends State<LyricStudio> {
     try {
       final text = exportLyrics(draft.frame, length, enhanced: enhanced);
       final file = await widget.model.bindLyrics(widget.song, text);
+      recordTask('歌词已绑定 · ${widget.song.title}');
+      autosave?.clear(widget.song.id);
       if (mounted) Navigator.pop(context, file);
     } catch (error) {
       if (mounted)
@@ -424,15 +730,39 @@ class _StudioState extends State<LyricStudio> {
   // 返回前显式确认尚未保存的草稿。
   Future<void> leave() async {
     if (aligning) {
-      if (await confirm('退出对齐？', '本次后台计算结束后会丢弃结果，未保存的编辑也会丢失。', '退出工坊') &&
-          mounted)
-        Navigator.pop(context);
+      cancelJob();
       return;
     }
     if (busy) return;
-    if (draft.past.isNotEmpty &&
-        !await confirm('放弃本次编辑？', '草稿尚未保存，之前的歌词文件会保留。', '放弃草稿'))
-      return;
+    if (draft.past.isNotEmpty) {
+      final keep = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('保留未完成的草稿？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('继续编辑'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('丢弃'),
+            ),
+            if (autosave != null)
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('保留草稿'),
+              ),
+          ],
+        ),
+      );
+      if (keep == null) return;
+      if (keep) {
+        checkpoint();
+      } else {
+        autosave?.clear(widget.song.id);
+      }
+    }
     if (mounted) Navigator.pop(context);
   }
 
@@ -477,7 +807,11 @@ class _StudioState extends State<LyricStudio> {
 
   // 撤销、重做共用滚动恢复逻辑。
   void undo(bool back) {
-    setState(() => draft.history(back));
+    setState(() {
+      anchor = null;
+      loop = false;
+      draft.history(back);
+    });
     reveal();
   }
 
@@ -508,7 +842,7 @@ class _StudioState extends State<LyricStudio> {
       FilledButton.tonalIcon(
         onPressed: busy ? null : lookup,
         icon: const Icon(Icons.search),
-        label: const Text('搜索LRCLIB'),
+        label: const Text('多源搜索'),
       ),
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -530,13 +864,13 @@ class _StudioState extends State<LyricStudio> {
                 borderRadius: BorderRadius.circular(10),
               ),
               title: Text(
-                '${match.synced ? "同步" : "文本"} · ${match.title}',
+                '${match.precision} · ${match.title}',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                '${match.artist} · ${lyricClock(match.seconds * 1000).split(".").first}\n${match.album}',
-                maxLines: 2,
+                '${match.artist} · ${match.seconds == 0 ? "未知时长" : lyricClock(match.seconds * 1000).split(".").first}\n${match.provider} · 匹配${(match.score(widget.song, search.aliases).clamp(0, 117) * 100 / 117).round()}% ${match.seconds == 0 ? "" : "差${(match.seconds - length ~/ 1000).abs()}秒"}\n${match.album}',
+                maxLines: 3,
                 overflow: TextOverflow.ellipsis,
               ),
               onTap: busy ? null : () => useText(match.source, match.id),
@@ -554,19 +888,22 @@ class _StudioState extends State<LyricStudio> {
       (l) => l.start >= 0 && l.start <= position,
     );
     if (lines.isEmpty)
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.lyrics_outlined, color: colors.primary, size: 40),
-            const SizedBox(height: 12),
-            const Text('选择左侧候选，或粘贴已有歌词'),
-            const SizedBox(height: 5),
-            Text(
-              '逐句打轴  ·  本地中文对齐  ·  试听校正',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lyrics_outlined, color: colors.primary, size: 40),
+              const SizedBox(height: 12),
+              const Text('选择左侧候选，或粘贴已有歌词'),
+              const SizedBox(height: 5),
+              Text(
+                '逐句打轴  ·  本地中文对齐  ·  试听校正',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
         ),
       );
     return ListView.builder(
@@ -576,14 +913,23 @@ class _StudioState extends State<LyricStudio> {
       itemBuilder: (context, i) {
         final line = lines[i];
         return Material(
-          color: i == index ? colors.secondaryContainer : Colors.transparent,
+          color: i >= range.$1 && i <= range.$2
+              ? colors.secondaryContainer
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
           child: InkWell(
+            onDoubleTap: busy ? null : () => revise(i),
             onTap: busy
                 ? null
                 : () {
                     keys.requestFocus();
-                    setState(() => draft.select(i));
+                    setState(() {
+                      anchor = HardwareKeyboard.instance.isShiftPressed
+                          ? (anchor ?? index)
+                          : null;
+                      loop = false;
+                      draft.select(i);
+                    });
                   },
             child: Row(
               children: [
@@ -623,6 +969,15 @@ class _StudioState extends State<LyricStudio> {
                     ),
                   ),
                 ),
+                if (line.estimated)
+                  Tooltip(
+                    message: '时间由估算得到，请试听确认',
+                    child: Icon(
+                      Icons.report_outlined,
+                      color: colors.tertiary,
+                      size: 18,
+                    ),
+                  ),
                 if (line.start >= 0)
                   IconButton(
                     tooltip: '定位到本句',
@@ -639,31 +994,18 @@ class _StudioState extends State<LyricStudio> {
 
   // 可视化当前试听位置和选定演唱区间，点击波形定位。
   Widget transport() {
-    final colors = Theme.of(context).colorScheme;
     return Column(
       children: [
         SizedBox(
-          height: 40,
-          child: LayoutBuilder(
-            builder: (context, bounds) => MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (details) => listen(
-                  seek: (details.localPosition.dx / bounds.maxWidth * length)
-                      .round(),
-                ),
-                child: CustomPaint(
-                  painter: _Wave(
-                    wave,
-                    length == 0 ? 0 : position / length,
-                    colors.primary,
-                    colors.outlineVariant,
-                  ),
-                  size: Size.infinite,
-                ),
-              ),
-            ),
+          height: 86,
+          child: WaveTimeline(
+            wave,
+            lines,
+            length,
+            position,
+            index,
+            (ms) => listen(seek: ms),
+            busy ? null : (i, line) => commitLines([...lines]..[i] = line, i),
           ),
         ),
         FittedBox(
@@ -835,8 +1177,67 @@ class _StudioState extends State<LyricStudio> {
                                   ],
                                 ),
                               ),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  children: [
+                                    PopupMenuButton<String>(
+                                      enabled: !busy,
+                                      onSelected: operation,
+                                      itemBuilder: (_) => [
+                                        for (final entry in {
+                                          'insert': '插入新句',
+                                          'merge': '合并选区或下一句',
+                                          'delete': '删除选区',
+                                          'offset': '选区偏移',
+                                          'all': '整首偏移',
+                                          'confirm': '标为已校正',
+                                          'convert': '转换为简体中文',
+                                        }.entries)
+                                          PopupMenuItem(
+                                            value: entry.key,
+                                            child: Text(entry.value),
+                                          ),
+                                      ],
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(7),
+                                        child: Text('编辑选区 ▾'),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '单句循环',
+                                      onPressed: canEdit ? repeat : null,
+                                      isSelected: loop,
+                                      icon: const Icon(Icons.repeat_one),
+                                    ),
+                                    Checkbox(
+                                      value: vocals,
+                                      onChanged: busy
+                                          ? null
+                                          : (v) => setState(() => vocals = v!),
+                                    ),
+                                    const Text('分离人声'),
+                                    const SizedBox(width: 12),
+                                    Text(
+                                      anchor == null
+                                          ? 'Shift点击多选 · 双击改词'
+                                          : '已选${range.$1 + 1}至${range.$2 + 1}句 · 仅对齐选区',
+                                    ),
+                                    if (aligning)
+                                      TextButton(
+                                        onPressed: cancelJob,
+                                        child: const Text('取消'),
+                                      ),
+                                  ],
+                                ),
+                              ),
                               if (busy)
-                                const LinearProgressIndicator(minHeight: 2)
+                                LinearProgressIndicator(
+                                  minHeight: 2,
+                                  value: aligning && progress > 0
+                                      ? progress
+                                      : null,
+                                )
                               else
                                 const Divider(height: 2),
                               Expanded(child: timeline()),
@@ -872,44 +1273,15 @@ class _StudioState extends State<LyricStudio> {
   }
 }
 
-class _Wave extends CustomPainter {
-  final List<double> peaks;
-  final double progress;
-  final Color played, remaining;
-  // 只保留抽样峰值和播放比例，缩放窗口时不必重新解码。
-  const _Wave(this.peaks, this.progress, this.played, this.remaining);
-  // 无波形时绘制普通进度，正常情况下分色显示真实峰值。
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round;
-    for (double x = 1; x < size.width; x += 3) {
-      final ratio = x / size.width;
-      final height = peaks.isEmpty
-          ? 1.0
-          : 1 + peaks[(ratio * peaks.length).floor()] * 17;
-      canvas.drawLine(
-        Offset(x, 20 - height),
-        Offset(x, 20 + height),
-        paint..color = ratio <= progress ? played : remaining,
-      );
-    }
-    canvas.drawLine(
-      Offset(progress * size.width, 0),
-      Offset(progress * size.width, 40),
-      paint..color = played,
-    );
-  }
-
-  // 仅在试听进度、采样或主题变化时重绘。
-  @override
-  bool shouldRepaint(_Wave old) =>
-      old.peaks != peaks ||
-      old.progress != progress ||
-      old.played != played ||
-      old.remaining != remaining;
-}
+// 用顶层函数隔离闭包，防止将窗口和播放器句柄发送到计算线程。
+Future<List<LyricLine>> runLocalAlignment(
+  AlignmentJob job,
+  bool vocals,
+  SendPort updates,
+  String signal,
+) => Isolate.run(
+  () => alignSong(job, vocals: vocals, updates: updates, cancel: signal),
+);
 
 // 缺失歌词批量查询只返回候选，必须逐首打开工坊决定是否保存。
 Future<void> batchLyrics(
@@ -935,6 +1307,32 @@ class _BatchState extends State<_BatchLyrics> {
   final search = LyricSearch();
   final results = <int, List<LyricMatch>>{};
   final failed = <int>{};
+  final selected = <int>{};
+  // 逐项核对当前绑定状态和时间轴，异常时保留其他已选项。
+  Future<void> bindSelected() async {
+    setState(() => started = true);
+    for (final id in selected.toList()) {
+      if (!mounted) break;
+      final song = widget.model.find(id);
+      if (song == null || song.lyric(widget.model.catalog!.lyrics).file != null)
+        continue;
+      final hit = results[id]!.first;
+      try {
+        final contents = exportLyrics((
+          lines: draftLines(hit.source),
+          cursor: 0,
+          origin: hit.id,
+        ), durationOfSong(song));
+        await widget.model.bindLyrics(song, contents);
+        recordTask('批量歌词已绑定 · ${song.title}');
+        selected.remove(id);
+      } catch (_) {
+        failed.add(id);
+      }
+    }
+    if (mounted) setState(() => started = false);
+  }
+
   bool started = false;
   // 用户点击开始后串行检索并限速，服务拒绝请求时停止队列。
   Future<void> start() async {
@@ -944,6 +1342,7 @@ class _BatchState extends State<_BatchLyrics> {
       if (results.containsKey(song.id)) continue;
       try {
         results[song.id] = await search.find(song, song.title, song.artist);
+        recordTask('批量查词 · ${song.title} · ${results[song.id]!.length}项');
         failed.remove(song.id);
       } catch (error) {
         failed.add(song.id);
@@ -972,7 +1371,9 @@ class _BatchState extends State<_BatchLyrics> {
       height: 400,
       child: Column(
         children: [
-          const Text('开始后向LRCLIB发送歌名和歌手。点击单曲预览候选，确认后才会绑定。'),
+          const Text(
+            '向LRCLIB、lyrics.ovh和MusicBrainz发送歌名和歌手。勾选采用第一条同步候选，点击歌曲可预览。',
+          ),
           if (started) const LinearProgressIndicator(),
           Expanded(
             child: ListView.builder(
@@ -985,7 +1386,28 @@ class _BatchState extends State<_BatchLyrics> {
                     song.lyric(widget.model.catalog!.lyrics).file != null;
                 return ListTile(
                   title: Text(song.title),
-                  subtitle: Text(song.artist),
+                  leading: Checkbox(
+                    value: !saved && selected.contains(song.id),
+                    onChanged:
+                        started ||
+                            saved ||
+                            found == null ||
+                            found.isEmpty ||
+                            !found.first.synced
+                        ? null
+                        : (v) => setState(() {
+                            if (v!)
+                              selected.add(song.id);
+                            else
+                              selected.remove(song.id);
+                          }),
+                  ),
+                  subtitle: Text(
+                    found == null || found.isEmpty
+                        ? song.artist
+                        : '${found.first.artist} · ${found.first.title} · ${found.first.precision}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   trailing: Text(
                     saved
                         ? '已绑定'
@@ -1014,6 +1436,11 @@ class _BatchState extends State<_BatchLyrics> {
       ),
     ),
     actions: [
+      if (selected.isNotEmpty)
+        FilledButton(
+          onPressed: started ? null : bindSelected,
+          child: Text('确认绑定${selected.length}首'),
+        ),
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: Text(started ? '停止并关闭' : '关闭'),

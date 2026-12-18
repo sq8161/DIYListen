@@ -12,6 +12,8 @@ import 'playback_bar.dart';
 import 'table_settings.dart';
 import 'track_editor.dart';
 import 'lyric_studio.dart';
+import 'resource_center.dart';
+import 'cover_search.dart';
 
 class LibraryTable extends StatefulWidget {
   final LibraryModel model;
@@ -159,6 +161,7 @@ class _LibraryTableState extends State<LibraryTable> {
 
   // 右键和行尾按钮共用操作，对多选只执行明确选择的批量命令。
   List<PopupMenuEntry<String>> actions(Track song) => [
+    const PopupMenuItem(value: 'art', child: Text('搜索封面')),
     const PopupMenuItem(value: 'lyrics', child: Text('歌词工坊')),
     const PopupMenuItem(value: 'edit', child: Text('编辑属性')),
     if (selected.length > 1 && selected.contains(song.id))
@@ -229,6 +232,10 @@ class _LibraryTableState extends State<LibraryTable> {
           );
         }
       }
+      return;
+    }
+    if (action == 'art') {
+      coverSearch(context, model, [song]);
       return;
     }
     if (action == 'lyrics') {
@@ -723,7 +730,7 @@ class _LibraryTableState extends State<LibraryTable> {
                 icon: const Icon(Icons.my_location_outlined),
               ),
               IconButton(
-                tooltip: '资源检查',
+                tooltip: '资源管理中心',
                 onPressed: model.catalog == null
                     ? null
                     : () => resourceReport(context, model),
@@ -858,80 +865,4 @@ class _LibraryTableState extends State<LibraryTable> {
       ),
     );
   }
-}
-
-// 统计实际匹配结果，未使用资源只读展示，不提供文件删除操作。
-Future<void> resourceReport(BuildContext context, LibraryModel model) async {
-  final catalog = model.catalog!;
-  final covers = {...catalog.covers.files}, lyrics = {...catalog.lyrics.files};
-  final noCover = <Track>[], noLyric = <Track>[];
-  for (final song in catalog.tracks) {
-    final cover = song.cover(catalog.covers),
-        lyric = song.lyric(catalog.lyrics);
-    if (cover.file == null && cover.reason != '内嵌封面') {
-      noCover.add(song);
-    } else {
-      covers.remove(cover.file);
-    }
-    if (lyric.file == null) {
-      noLyric.add(song);
-    } else {
-      lyrics.remove(lyric.file);
-    }
-  }
-  bool batch = false;
-  final selection = await showDialog<Track>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('资源检查'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (noLyric.isNotEmpty)
-                TextButton.icon(
-                  onPressed: () {
-                    batch = true;
-                    Navigator.pop(context);
-                  },
-                  icon: const Icon(Icons.manage_search),
-                  label: Text('批量查找缺失歌词（${noLyric.length}）'),
-                ),
-              for (final group in {'无歌词': noLyric, '无封面': noCover}.entries)
-                ExpansionTile(
-                  title: Text('${group.key} · ${group.value.length}'),
-                  children: [
-                    for (final song in group.value)
-                      ListTile(
-                        title: Text(song.file),
-                        trailing: const Icon(Icons.edit_outlined),
-                        onTap: () => Navigator.pop(context, song),
-                      ),
-                  ],
-                ),
-              for (final group in {'未使用的歌词': lyrics, '未使用的封面': covers}.entries)
-                ExpansionTile(
-                  title: Text('${group.key} · ${group.value.length}'),
-                  children: [
-                    for (final file in group.value)
-                      ListTile(title: SelectableText(file)),
-                  ],
-                ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-      ],
-    ),
-  );
-  if (batch && context.mounted) await batchLyrics(context, model, noLyric);
-  if (selection != null && context.mounted)
-    await editTracks(context, model, [selection]);
 }

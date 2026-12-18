@@ -108,6 +108,10 @@ Future<void> verifyProject() async {
                 .toList(),
           )
           .firstWhere((files) => files.isNotEmpty, orElse: () => []);
+      if (candidates.any((f) => path.extension(f).toLowerCase() == '.lrc'))
+        candidates.removeWhere(
+          (f) => path.extension(f).toLowerCase() == '.txt',
+        );
       expect(
         match.file,
         candidates.length == 1 ? candidates.single : null,
@@ -120,9 +124,12 @@ Future<void> verifyProject() async {
         );
     }
     if (lyric.file == null) continue;
-    final lines = parseLrc(
-      File(path.join(root, lyric.file!)).readAsStringSync(),
-    );
+    final contents = File(path.join(root, lyric.file!)).readAsStringSync();
+    if (path.extension(lyric.file!).toLowerCase() == '.txt') {
+      expect(contents.trim(), isNotEmpty);
+      continue;
+    }
+    final lines = parseLrc(contents);
     expect(lines, isNotEmpty);
     if (lines.any(isTimed)) inline++;
   }

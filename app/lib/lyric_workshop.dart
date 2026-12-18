@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import 'catalog.dart';
 import 'lyrics.dart';
+import 'resource_search.dart';
 
 // 仅在用户使用联网功能时读取当前账号的手动代理配置。环境变量优先，不读取代理凭据。
 Future<HttpClient> lyricClient() async {
@@ -52,12 +53,23 @@ class LyricMatch {
     this.synced,
   );
 
+  // 来源和精度分别显示，避免把纯文本误作逐句同步。
+  String get provider => id < 0 ? 'lyrics.ovh' : 'LRCLIB';
+  // 增强LRC包含行内的字词时间。
+  String get precision => !synced
+      ? '文本'
+      : RegExp(r'\S[<\[]\d+:\d+').hasMatch(source)
+      ? '逐字'
+      : '同步';
   // 先核对标题和时长，保留现场版等后缀，允许中英文艺名不一致的候选供人工确认。
-  int score(Track song) {
+  int score(Track song, [List<String> aliases = const []]) {
     final gap = (seconds - durationOfSong(song) ~/ 1000).abs();
-    return (keyOf(title) == keyOf(song.title) ? 50 : 0) +
-        (artist.isNotEmpty && keyOf(artist) == keyOf(song.artist) ? 24 : 0) +
-        (album.isNotEmpty && keyOf(album) == keyOf(song.album) ? 10 : 0) +
+    return (similarity(title, song.title) * 50).round() +
+        (artist.isNotEmpty &&
+                [song.artist, ...aliases].any((v) => similarity(artist, v) == 1)
+            ? 24
+            : 0) +
+        (album.isNotEmpty && similarity(album, song.album) == 1 ? 10 : 0) +
         (seconds == 0 || durationOfSong(song) == 0
             ? 0
             : gap <= 2
@@ -102,6 +114,9 @@ List<LyricMatch> rankLyrics(List candidates, Track song) {
 class LyricSearch {
   HttpClient? _client;
   bool _closed = false;
+  final warnings = <String>{};
+  List<String> aliases = [];
+  final learned = <String, List<String>>{};
   final _cache = <Uri, List>{};
   // 对话框退出时中断请求，不在磁盘保存网络检索历史。
   void close() {
@@ -110,9 +125,9 @@ class LyricSearch {
   }
 
   // 超时和返回体上限防止异常响应拖住编辑器。
-  Future<List> _query(String title, String artist) async {
+  Future<List> _query(String title, String artist, {bool fuzzy = false}) async {
     final uri = Uri.https('lrclib.net', '/api/search', {
-      'track_name': title,
+      (fuzzy ? 'q' : 'track_name'): title,
       if (artist.isNotEmpty) 'artist_name': artist,
     });
     if (_cache.containsKey(uri)) return _cache[uri]!;
@@ -138,15 +153,111 @@ class LyricSearch {
     return _cache[uri] = results;
   }
 
-  // 按歌手查询无有效结果时再用歌名查询，处理艺名翻译导致的漏检。
+  // 对未知艺名先尝试查找同一音乐人的英文别名。失败时保留其他来源。
+  Future<List<String>> _aliases(String artist) async {
+    if (artist.isEmpty || !RegExp(r'[\u3400-\u9fff]').hasMatch(artist))
+      return [];
+    try {
+      return learned[artist] ??= await artistNames(
+        _client!,
+        artist,
+      ).timeout(const Duration(seconds: 9));
+    } catch (_) {
+      warnings.add('别名查询失败');
+      return [];
+    }
+  }
+
+  // 某个来源超时或缺词不影响其余候选。显式搜索才会发送元数据。
   Future<List<LyricMatch>> find(Track song, String title, String artist) async {
+    warnings.clear();
     title = title.trim();
     artist = artist.trim();
     if (title.isEmpty) throw const FormatException('请输入歌名');
-    const limit = Duration(seconds: 22);
-    final hits = rankLyrics(await _query(title, artist).timeout(limit), song);
-    if (artist.isEmpty || hits.isNotEmpty) return hits;
-    return rankLyrics(await _query(title, '').timeout(limit), song);
+    _client ??= await lyricClient();
+    if (_closed) {
+      close();
+      throw StateError('查询已取消');
+    }
+    final hits = <int, LyricMatch>{};
+    // 依次放宽搜索条件，避免精确命中后仍进行多次网络请求。
+    Future<void> synced() async {
+      final stripped = title.replaceAll(RegExp(r'[\(（【].*?[\)）】]'), '').trim();
+      final other = chinese(title, traditional: true);
+      try {
+        for (final (keyword, singer, fuzzy) in <(String, String, bool)>{
+          (title, artist, false),
+          (title, '', false),
+          (other == title ? chinese(title) : other, '', false),
+          (stripped.isEmpty ? title : stripped, '', true),
+        }) {
+          if (_closed) return;
+          final list = await _query(
+            keyword,
+            singer,
+            fuzzy: fuzzy,
+          ).timeout(const Duration(seconds: 12));
+          for (final hit in rankLyrics(list, song)) {
+            hits[hit.id] = hit;
+          }
+          if (hits.values.any(
+            (h) => similarity(h.title, title) == 1 && h.synced,
+          ))
+            break;
+        }
+      } catch (_) {
+        warnings.add('LRCLIB不可用');
+      }
+    }
+
+    // 第二来源提供纯文本，编号使用负值以免与LRCLIB记录冲突。
+    Future<void> plain(String singer) async {
+      if (singer.isEmpty || _closed) return;
+      try {
+        final uri = Uri(
+          scheme: 'https',
+          host: 'api.lyrics.ovh',
+          pathSegments: ['v1', singer, title],
+        );
+        final bytes = await fetchResource(
+          _client!,
+          uri,
+          limit: 800000,
+        ).timeout(const Duration(seconds: 12));
+        final body = jsonDecode(utf8.decode(bytes))['lyrics'];
+        if (body is String && body.trim().isNotEmpty && body.length < 200000) {
+          hits[-1] = LyricMatch(-1, title, singer, '', 0, body.trim(), false);
+        }
+      } on HttpException catch (e) {
+        if (e.message != '404') warnings.add('lyrics.ovh不可用');
+      } catch (_) {
+        warnings.add('lyrics.ovh不可用');
+      }
+    }
+
+    await Future.wait([
+      synced(),
+      plain(artist),
+      _aliases(artist).then((v) {
+        aliases = v;
+      }),
+    ]);
+    if (hits.isEmpty &&
+        aliases.isNotEmpty &&
+        !warnings.contains('lyrics.ovh不可用'))
+      await plain(aliases.first);
+    final result = hits.values.toList()
+      ..sort(
+        (a, b) => b.score(song, aliases).compareTo(a.score(song, aliases)),
+      );
+    if (result.isEmpty && warnings.isNotEmpty && warnings.contains('LRCLIB不可用'))
+      throw const FormatException('搜索源不可用，请稍后重试');
+    final seen = <String>{};
+    return result
+        .where(
+          (hit) => seen.add(hit.source.trim().replaceAll(RegExp(r'\s+'), ' ')),
+        )
+        .toList();
   }
 }
 
@@ -188,10 +299,16 @@ List<LyricLine> draftLines(String source) {
 }
 
 // 整行移动时保留字间距，时间越界在保存前统一检查。
-LyricLine shiftLyric(LyricLine line, int start) => LyricLine(start, line.text, [
-  for (final part in line.parts)
-    (start: part.start + start - line.start, text: part.text),
-]);
+LyricLine shiftLyric(LyricLine line, int start) => LyricLine(
+  start,
+  line.text,
+  [
+    for (final part in line.parts)
+      (start: part.start + start - line.start, text: part.text),
+  ],
+  line.end == null ? null : line.end! + start - line.start,
+  line.estimated,
+);
 
 typedef DraftFrame = ({List<LyricLine> lines, int cursor, int? origin});
 
@@ -262,24 +379,50 @@ String exportLyrics(DraftFrame frame, int duration, {bool enhanced = true}) {
         previous = part.start;
       }
     }
+    if (line.end != null) {
+      if (line.end! <= previous ||
+          (duration > 0 && line.end! > duration) ||
+          (index + 1 < frame.lines.length &&
+              line.end! > frame.lines[index + 1].start))
+        throw FormatException('第${index + 1}行结束时间冲突');
+    }
     if (duration > 0 && previous > duration)
       throw FormatException('第${index + 1}行超出歌曲时长');
   }
-  return '[by:DIYListen]\n${frame.origin == null ? "" : "[re:LRCLIB ${frame.origin}]\n"}${lyricText(frame.lines, enhanced: enhanced)}\n';
+  final extras = [
+    for (final (i, line) in frame.lines.indexed)
+      if (line.end != null || line.estimated)
+        '[dl:$i,${line.end ?? 0},${line.estimated ? 1 : 0}]\n',
+  ].join();
+  return '${extras}[by:DIYListen]\n${frame.origin == null
+      ? ""
+      : frame.origin! < 0
+      ? "[re:lyrics.ovh]\n"
+      : "[re:LRCLIB ${frame.origin}]\n"}${lyricText(frame.lines, enhanced: enhanced)}\n';
 }
 
 // 在曲库内排他创建新文件，重名时递增后缀，保存失败只清理本次创建的临时内容。
-String saveLyricCopy(String root, Track song, String contents) {
-  final folder = Directory(path.join(root, 'lyric'));
-  if (FileSystemEntity.isLinkSync(folder.path)) throw StateError('歌词目录不能是链接');
+String saveLyricCopy(String root, Track song, String contents) =>
+    saveResourceCopy(root, song, utf8.encode(contents), false);
+// 歌词与封面共用排他创建逻辑，文件类型和目录都由应用固定。
+String saveResourceCopy(
+  String root,
+  Track song,
+  List<int> contents,
+  bool image,
+) {
+  final folder = Directory(path.join(root, image ? 'cover' : 'lyric'));
+  if (FileSystemEntity.isLinkSync(folder.path)) throw StateError('资源目录不能是链接');
   folder.createSync(recursive: true);
-  final safe = '${song.artist}-${song.title}'.replaceAll(
-    RegExp(r'[\\/:*?"<>|\x00-\x1f]'),
-    '_',
-  );
+  final safe =
+      (image
+              ? '${song.artist}-${song.title}-${song.id}'
+              : '${song.artist}-${song.title}')
+          .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
   final stem = String.fromCharCodes(safe.runes.take(90));
   for (int number = 1; number <= 999; number++) {
-    final name = '$stem${number == 1 ? "" : " ($number)"}.lrc';
+    final name =
+        '$stem${number == 1 ? "" : " ($number)"}.${image ? "png" : "lrc"}';
     final file = File(path.join(folder.path, name));
     try {
       file.createSync(exclusive: true);
@@ -287,12 +430,12 @@ String saveLyricCopy(String root, Track song, String contents) {
       continue;
     }
     try {
-      file.writeAsStringSync(contents, flush: true);
+      file.writeAsBytesSync(contents, flush: true);
     } catch (_) {
       file.deleteSync();
       rethrow;
     }
     return path.relative(file.path, from: root);
   }
-  throw StateError('同名文件过多，请检查歌词目录');
+  throw StateError('同名文件过多，请检查资源目录');
 }

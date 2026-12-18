@@ -1,5 +1,6 @@
 // 文件名：library_model.dart。功能：维护媒体库索引、播放顺序和可编辑信息。用途：分离Windows界面、文件监控及播放器生命周期。
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/painting.dart';
 import 'library_monitor.dart';
 import 'database_backup.dart';
@@ -994,7 +995,17 @@ class LibraryModel extends ChangeNotifier {
   }
 
   // 在扫描间隙另存歌词，只修改绑定字段，防止旧草稿覆盖其他属性或误绑到替换后的音频。
-  Future<String> bindLyrics(Track original, String contents) async {
+  Future<String> bindLyrics(Track original, String contents) =>
+      _bindResource(original, utf8.encode(contents), false);
+  // 下载封面只修改当前曲目的手动封面绑定，不改变内嵌图和歌词。
+  Future<String> bindCover(Track original, Uint8List png) =>
+      _bindResource(original, png, true);
+  // 在扫描锁内复核目标和相关绑定，避免下载期间歌曲被替换后误写。
+  Future<String> _bindResource(
+    Track original,
+    List<int> contents,
+    bool image,
+  ) async {
     if (writing) throw StateError('正在保存，请稍后重试');
     writing = true;
     monitor.suspended = true;
@@ -1009,14 +1020,18 @@ class LibraryModel extends ChangeNotifier {
       if (index < 0 ||
           song.digest != original.digest ||
           song.file != original.file ||
-          song.manualLyric != original.manualLyric ||
+          (image
+              ? song.manualCover != original.manualCover
+              : song.manualLyric != original.manualLyric) ||
           !File(path.join(root, song.file)).existsSync()) {
-        throw StateError('歌曲或绑定已变化，请重新打开歌词工坊');
+        throw StateError('歌曲或绑定已变化，请重新打开资源编辑器');
       }
-      final relative = saveLyricCopy(root, song, contents);
+      final relative = saveResourceCopy(root, song, contents, image);
       try {
         store!.db.execute(
-          'INSERT INTO preferences(track_id,lyric) VALUES(?,?) ON CONFLICT(track_id) DO UPDATE SET lyric=excluded.lyric',
+          image
+              ? 'INSERT INTO preferences(track_id,cover) VALUES(?,?) ON CONFLICT(track_id) DO UPDATE SET cover=excluded.cover'
+              : 'INSERT INTO preferences(track_id,lyric) VALUES(?,?) ON CONFLICT(track_id) DO UPDATE SET lyric=excluded.lyric',
           [song.id, relative],
         );
       } catch (_) {
@@ -1027,8 +1042,12 @@ class LibraryModel extends ChangeNotifier {
       tracksById[song.id] = updated;
       catalog = Catalog(
         library.tracks,
-        library.covers,
-        ResourceIndex({...library.lyrics.files, relative}),
+        image
+            ? ResourceIndex({...library.covers.files, relative})
+            : library.covers,
+        image
+            ? library.lyrics
+            : ResourceIndex({...library.lyrics.files, relative}),
         library.warnings,
       );
       invalidateLibrary();
