@@ -51,6 +51,9 @@ void responsiveLayout() {
 void settingsRoundTrip() {
   final db = project().db;
   final settings = DesktopSettings()
+    ..stage = 2
+    ..meter = 2
+    ..miniPinned = false
     ..followArtwork = true
     ..closeToTray = true
     ..mediaControls = false
@@ -61,6 +64,7 @@ void settingsRoundTrip() {
     ..right = 380;
   settings.save(db);
   final saved = DesktopSettings.load(db);
+  expect([saved.stage, saved.meter, saved.miniPinned], [2, 2, false]);
   expect(saved.bounds, settings.bounds);
   expect(saved.followArtwork, isTrue);
   expect(saved.closeToTray, isTrue);
@@ -73,9 +77,10 @@ void settingsRoundTrip() {
   saved.save(db);
   expect(DesktopSettings.load(db).bounds, isNull);
   db.execute("UPDATE view_settings SET preferences=?", [
-    '{"accent":55,"group":-1,"left":1,"bounds":[1,2,-1,0,0]}',
+    '{"stage":-1,"meter":99,"accent":55,"group":-1,"left":1,"bounds":[1,2,-1,0,0]}',
   ]);
   final fallback = DesktopSettings.load(db);
+  expect([fallback.stage, fallback.meter, fallback.miniPinned], [0, 1, true]);
   expect(
     [fallback.accent, fallback.group, fallback.left, fallback.bounds],
     [0, 0, 184, null],

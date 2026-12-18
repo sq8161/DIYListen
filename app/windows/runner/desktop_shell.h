@@ -11,7 +11,7 @@ class DesktopShell {
   // 在引擎退出前注销托盘与媒体订阅。
   ~DesktopShell();
   // 切换普通、全屏、迷你模式，离开普通模式前保存原始尺寸。
-  bool SetMode(int mode);
+  bool SetMode(int mode, bool pinned = true);
   // 设置关闭行为，只有托盘图标可用时才允许隐藏。
   bool SetTray(bool enabled);
   // 将播放信息发布给系统，失败时允许应用继续独立播放。

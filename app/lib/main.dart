@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show compute;
 import 'library_table.dart';
 import 'brand.dart';
+import 'spectrum.dart';
+import 'player_views.dart';
 import 'transfer_panel.dart';
 import 'artwork_color.dart';
 import 'dart:ui' show AppExitResponse;
@@ -50,6 +52,7 @@ class _ListenAppState extends State<ListenApp> {
   late final LyricController lyricController;
   late final AppLifecycleListener lifecycle;
   bool expanded = false;
+  final spectrum = SpectrumCache();
   Color? artworkSeed;
   Object? artworkKey;
   int colorRequest = 0;
@@ -143,6 +146,7 @@ class _ListenAppState extends State<ListenApp> {
   void dispose() {
     lifecycle.dispose();
     model.removeListener(redraw);
+    spectrum.dispose();
     desktop.dispose();
     lyricController.dispose();
     model.dispose();
@@ -284,84 +288,45 @@ class _ListenAppState extends State<ListenApp> {
     );
   }
 
-  // 紧凑布局保留当前歌曲、播放控制和退出按钮，正在播放的文件消失时仍能返回。
+  // 复用主窗口的音频、歌词和频谱缓存，隐藏主界面时仍可独立调节进度。
   Widget miniPlayer(BuildContext context) {
     final song = model.current;
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: colors.surfaceContainerLow,
-      child: Center(
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: SizedBox(
-            width: 430,
-            height: 84,
-            child: Row(
-              children: [
-                const SizedBox(width: 8),
-                if (song != null) cover(song, 68),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        song?.title ?? '曲库为空',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                      Text(
-                        song?.artist ?? 'DIYListen',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.onSurfaceVariant,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: '上一首',
-                  onPressed: song == null ? null : () => model.move(-1),
-                  icon: const Icon(Icons.skip_previous_rounded),
-                ),
-                StreamBuilder<bool>(
-                  stream: model.player.stream.playing,
-                  builder: (context, snapshot) {
-                    final playing = model.player.state.playing;
-                    return IconButton.filled(
-                      tooltip: playing ? '暂停' : '播放',
-                      onPressed: song == null ? null : model.toggle,
-                      icon: Icon(
-                        playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                      ),
-                    );
-                  },
-                ),
-                IconButton(
-                  tooltip: '下一首',
-                  onPressed: song == null ? null : () => model.move(1),
-                  icon: const Icon(Icons.skip_next_rounded),
-                ),
-                IconButton(
-                  tooltip: '恢复窗口（Esc）',
-                  onPressed: leaveMode,
-                  icon: const Icon(Icons.open_in_full_rounded, size: 19),
-                ),
-              ],
-            ),
-          ),
-        ),
+    return MiniPlayer(
+      desktop,
+      song == null ? listenMark(46) : cover(song, 46),
+      spectrum,
+      leaveMode,
+      key: ValueKey(model.request),
+    );
+  }
+
+  // 播放页可以直接切换布局和频谱，不需要离开当前歌曲。
+  Widget viewOptions(bool stage) {
+    final settings = desktop.settings;
+    final names = stage ? stageNames : meterNames;
+    final current = stage ? settings.stage : settings.meter;
+    return PopupMenuButton<int>(
+      tooltip: '${stage ? "播放页样式" : "音乐频谱"} · ${names[current]}',
+      icon: Icon(
+        stage ? Icons.dashboard_outlined : Icons.graphic_eq_rounded,
+        size: 20,
       ),
+      itemBuilder: (_) => [
+        for (final (index, label) in names.indexed)
+          CheckedPopupMenuItem(
+            value: index,
+            checked: index == current,
+            child: Text(label),
+          ),
+      ],
+      onSelected: (value) {
+        if (stage) {
+          settings.stage = value;
+        } else {
+          settings.meter = value;
+        }
+        desktop.save();
+      },
     );
   }
 
@@ -479,6 +444,7 @@ class _ListenAppState extends State<ListenApp> {
                                         ),
                                       ),
                                     ),
+                                    viewOptions(false),
                                     miniButton(),
                                     IconButton(
                                       tooltip: '打开放大播放页',
@@ -500,6 +466,12 @@ class _ListenAppState extends State<ListenApp> {
                                   ),
                                 ),
                                 titleBlock(song),
+                                MusicSpectrum(
+                                  model,
+                                  spectrum,
+                                  desktop.settings.meter,
+                                  height: 32,
+                                ),
                                 Expanded(
                                   flex: 4,
                                   child: SyncedLyrics(
@@ -624,6 +596,9 @@ class _ListenAppState extends State<ListenApp> {
   // 播放页沿用浏览页的图片缓存和歌词控制器，切换视图无需重新打开音频。
   Widget stage(BuildContext context, Track song) {
     final colors = Theme.of(context).colorScheme;
+    final style = desktop.settings.stage;
+    final meter = desktop.settings.meter;
+    final compact = MediaQuery.sizeOf(context).width < 640;
     final details = [
       for (final label in ['格式', '位深', '采样率', '码率']) technical(song, label),
     ].where((item) => item != '—');
@@ -651,26 +626,31 @@ class _ListenAppState extends State<ListenApp> {
               children: [
                 Row(
                   children: [
-                    TextButton.icon(
-                      onPressed: toggleStage,
-                      icon: const Icon(Icons.arrow_back_rounded),
-                      label: const Text('返回媒体库'),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      Icons.graphic_eq_rounded,
-                      color: colors.primary,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      '正在播放',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 2,
+                    if (compact)
+                      IconButton(
+                        onPressed: toggleStage,
+                        tooltip: '返回媒体库',
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      )
+                    else
+                      TextButton.icon(
+                        onPressed: toggleStage,
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        label: const Text('返回媒体库'),
                       ),
-                    ),
                     const Spacer(),
+                    if (!compact)
+                      Text(
+                        stageNames[style],
+                        style: TextStyle(
+                          color: colors.primary,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 2,
+                        ),
+                      ),
+                    const Spacer(),
+                    viewOptions(true),
+                    viewOptions(false),
                     miniButton(),
                     IconButton(
                       tooltip: desktop.mode == WindowMode.fullscreen
@@ -690,85 +670,168 @@ class _ListenAppState extends State<ListenApp> {
                     ),
                   ],
                 ),
-                Expanded(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 47,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Flexible(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(18),
-                                  child: AspectRatio(
-                                    aspectRatio: 1,
-                                    child: DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(14),
-                                        color: colors.surfaceContainerHighest,
-                                        boxShadow: [
-                                          BoxShadow(
-                                            blurRadius: 38,
-                                            offset: const Offset(0, 16),
-                                            color: Colors.black.withValues(
-                                              alpha: dark ? 0.36 : .15,
+                if (style == 2 || compact)
+                  Expanded(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 880),
+                        child: Column(
+                          children: [
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                GestureDetector(
+                                  onTap: toggleStage,
+                                  child: cover(song, 48),
+                                ),
+                                const SizedBox(width: 14),
+                                Flexible(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        song.title,
+                                        style: const TextStyle(
+                                          fontSize: 21,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      Text(
+                                        song.artist,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Expanded(
+                              child: SyncedLyrics(
+                                lyricController,
+                                expanded: true,
+                              ),
+                            ),
+                            MusicSpectrum(model, spectrum, meter, height: 48),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          flex: 47,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Flexible(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(18),
+                                    child: AspectRatio(
+                                      aspectRatio: 1,
+                                      child: style == 1
+                                          ? GestureDetector(
+                                              onTap: toggleStage,
+                                              child: RecordSleeve(
+                                                key: ValueKey(model.request),
+                                                artwork: cover(song, 660),
+                                                playback:
+                                                    model.player.stream.playing,
+                                                playing:
+                                                    model.player.state.playing,
+                                              ),
+                                            )
+                                          : DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                                color: colors
+                                                    .surfaceContainerHighest,
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    blurRadius: 38,
+                                                    offset: const Offset(0, 16),
+                                                    color: Colors.black
+                                                        .withValues(
+                                                          alpha: dark
+                                                              ? 0.36
+                                                              : .15,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: GestureDetector(
+                                                onTap: toggleStage,
+                                                child: cover(song, 960),
+                                              ),
                                             ),
-                                          ),
-                                        ],
+                                    ),
+                                  ),
+                                ),
+                                MusicSpectrum(
+                                  model,
+                                  spectrum,
+                                  meter,
+                                  height: 46,
+                                ),
+                                titleBlock(song),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Container(
+                                    margin: const EdgeInsets.only(
+                                      top: 6,
+                                      bottom: 8,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.primary.withValues(
+                                        alpha: .09,
                                       ),
-                                      child: GestureDetector(
-                                        onTap: toggleStage,
-                                        child: cover(song, 960),
+                                      borderRadius: BorderRadius.circular(22),
+                                    ),
+                                    child: Text(
+                                      details.join('   ·   '),
+                                      style: TextStyle(
+                                        color: colors.primary,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12,
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              titleBlock(song),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Container(
-                                  margin: const EdgeInsets.only(
-                                    top: 6,
-                                    bottom: 8,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.primary.withValues(
-                                      alpha: .09,
-                                    ),
-                                    borderRadius: BorderRadius.circular(22),
-                                  ),
-                                  child: Text(
-                                    details.join('   ·   '),
-                                    style: TextStyle(
-                                      color: colors.primary,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        flex: 53,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          child: SyncedLyrics(lyricController, expanded: true),
+                        Expanded(
+                          flex: 53,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            child: SyncedLyrics(
+                              lyricController,
+                              expanded: true,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
           ),

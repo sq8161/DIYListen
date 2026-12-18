@@ -139,6 +139,29 @@ class _SettingsPanelState extends State<SettingsPanel> {
             desktop.save();
           },
         ),
+        for (final stage in [true, false])
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(stage ? '播放页样式' : '音乐频谱'),
+            subtitle: stage ? null : const Text('按原曲频率分析，关闭后停止采样。'),
+            trailing: DropdownButton<int>(
+              value: stage ? settings.stage : settings.meter,
+              items: [
+                for (final (i, label)
+                    in (stage ? stageNames : meterNames).indexed)
+                  DropdownMenuItem(value: i, child: Text(label)),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                if (stage) {
+                  settings.stage = value;
+                } else {
+                  settings.meter = value;
+                }
+                desktop.save();
+              },
+            ),
+          ),
         const Text('主题色'),
         const SizedBox(height: 10),
         Wrap(

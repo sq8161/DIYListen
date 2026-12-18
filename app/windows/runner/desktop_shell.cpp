@@ -119,7 +119,7 @@ WINDOWPLACEMENT DesktopShell::Placement() const {
 }
 
 // 直接切换模式仍先还原标准样式，避免最大化标记或置顶属性传入下一模式。
-bool DesktopShell::SetMode(int mode) {
+bool DesktopShell::SetMode(int mode, bool pinned) {
   if (mode < 0 || mode > 2) return false;
   if (mode == mode_) return true;
   if (mode_ != 0) {
@@ -147,11 +147,15 @@ bool DesktopShell::SetMode(int mode) {
     const int gap = MulDiv(24, dpi, 96);
     target.right = monitor.rcWork.right - gap;
     target.bottom = monitor.rcWork.bottom - gap;
-    target.left = target.right - MulDiv(448, dpi, 96);
-    target.top = target.bottom - MulDiv(136, dpi, 96);
+    // 以客户区计算尺寸，避免不同标题栏高度和缩放比例裁掉歌词或进度条。
+    RECT frame = {0, 0, MulDiv(492, dpi, 96), MulDiv(164, dpi, 96)};
+    AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(style_ & ~removed),
+                             FALSE, 0, dpi);
+    target.left = target.right - (frame.right - frame.left);
+    target.top = target.bottom - (frame.bottom - frame.top);
   }
   SetWindowLongPtr(window_, GWL_STYLE, style_ & ~removed);
-  if (SetWindowPos(window_, mode == 2 ? HWND_TOPMOST : HWND_TOP,
+  if (SetWindowPos(window_, mode == 2 && pinned ? HWND_TOPMOST : HWND_TOP,
                    target.left, target.top, target.right - target.left,
                    target.bottom - target.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW)) {
     return true;

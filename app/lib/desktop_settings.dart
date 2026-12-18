@@ -27,7 +27,12 @@ const shortcuts = [
   ('L', '显示或隐藏桌面歌词'),
 ];
 
+const stageNames = ['经典图文', '黑胶唱片', '歌词专注'];
+const meterNames = ['关闭', '频谱柱', '频谱曲线'];
+
 class DesktopSettings {
+  int stage = 0, meter = 1;
+  bool miniPinned = true;
   int accent = 0, group = 0;
   double? left, right;
   bool remember = true;
@@ -57,6 +62,12 @@ class DesktopSettings {
         settings.left = width.clamp(184, 350).toDouble();
       if (saved['right'] case num width)
         settings.right = width.clamp(260, 480).toDouble();
+      final stage = saved['stage'], meter = saved['meter'];
+      if (stage is int && stage >= 0 && stage < stageNames.length)
+        settings.stage = stage;
+      if (meter is int && meter >= 0 && meter < meterNames.length)
+        settings.meter = meter;
+      settings.miniPinned = saved['miniPinned'] != false;
       settings.followArtwork = saved['followArtwork'] == true;
       settings.closeToTray = saved['closeToTray'] == true;
       settings.mediaControls = saved['mediaControls'] != false;
@@ -98,6 +109,9 @@ class DesktopSettings {
   void save(Database db) {
     db.execute("INSERT OR REPLACE INTO view_settings VALUES('desktop',?)", [
       jsonEncode({
+        'stage': stage,
+        'meter': meter,
+        'miniPinned': miniPinned,
         'followArtwork': followArtwork,
         'closeToTray': closeToTray,
         'mediaControls': mediaControls,
@@ -189,7 +203,11 @@ class DesktopController extends ChangeNotifier {
     if (!Platform.isWindows || closed || switching || next == mode) return;
     switching = true;
     try {
-      if (await channel.invokeMethod<bool>('mode', [next.index]) != true) {
+      if (await channel.invokeMethod<bool>('mode', [
+            next.index,
+            settings.miniPinned ? 1 : 0,
+          ]) !=
+          true) {
         throw StateError('当前屏幕不支持该模式');
       }
       mode = next;
@@ -198,6 +216,21 @@ class DesktopController extends ChangeNotifier {
     } finally {
       switching = false;
       if (!closed) notifyListeners();
+    }
+  }
+
+  // 仅在迷你状态修改原生置顶属性，成功后记住该项目的偏好。
+  Future<void> togglePin() async {
+    if (closed || switching || mode != WindowMode.mini) return;
+    final next = !settings.miniPinned;
+    try {
+      if (await channel.invokeMethod<bool>('pin', [next ? 1 : 0]) != true)
+        throw StateError('窗口置顶切换失败');
+      if (closed) return;
+      settings.miniPinned = next;
+      save();
+    } catch (error) {
+      if (!closed) model.showError(error);
     }
   }
 

@@ -263,8 +263,15 @@ void FlutterWindow::BindDesktop() {
         return;
       }
     }
-    if (call.method_name() == "mode" && args->size() == 1) {
-      result->Success(Value(shell_->SetMode(std::get<int>(args->front()))));
+    if (call.method_name() == "mode" && args->size() == 2) {
+      result->Success(Value(shell_->SetMode(std::get<int>(args->front()),
+                                             std::get<int>(args->at(1)) == 1)));
+    } else if (call.method_name() == "pin" && args->size() == 1) {
+      // 保留小窗的位置和当前焦点，离开小窗后由模式切换恢复普通窗口。
+      const bool pinned = std::get<int>(args->front()) == 1;
+      result->Success(Value(shell_->mode() == 2 && SetWindowPos(
+          GetHandle(), pinned ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE));
     } else if (call.method_name() == "tray" && args->size() == 1) {
       result->Success(Value(shell_->SetTray(std::get<int>(args->front()) == 1)));
     } else if (call.method_name() == "keys" && args->size() == 1) {

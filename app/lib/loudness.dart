@@ -1,4 +1,4 @@
-// 文件名：loudness.dart。功能：在独立隔离区静音采样并估计音量增益。用途：为没有响度标签的本地歌曲提供按曲目标准化。
+// 文件名：loudness.dart。功能：在独立隔离区静音采样。用途：为音量标准化、歌词对齐与频谱提供PCM数据。
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
@@ -40,8 +40,27 @@ double analyzeSong(SampleRequest request) {
 }
 
 // 音量分析只取中段；波形与歌词对齐需要从零点开始的16kHz单声道，复用同一套静音解码及资源释放。
-Int16List decodeSamples(SampleRequest request, {bool lyrics = false}) {
+Int16List decodeSamples(
+  SampleRequest request, {
+  bool lyrics = false,
+  int? spectrumStart,
+}) {
   final library = DynamicLibrary.open(request.library);
+  // 每个频谱片段都单独打开动态库。解码器销毁后归还本次引用，避免长时间播放时持续累积。
+  try {
+    return _readSamples(library, request, lyrics, spectrumStart);
+  } finally {
+    library.close();
+  }
+}
+
+// 在调用者持有的动态库引用内完成查找和解码，先销毁上下文，再允许上层释放库。
+Int16List _readSamples(
+  DynamicLibrary library,
+  SampleRequest request,
+  bool lyrics,
+  int? spectrumStart,
+) {
   final create = library
       .lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>(
         'mpv_create',
@@ -80,6 +99,8 @@ Int16List decodeSamples(SampleRequest request, {bool lyrics = false}) {
       using((arena) {
         // 取歌曲中部最多45秒。禁用自动加载、视频和音频设备，以免分析过程发声。
         final offset = math.max(0, (request.durationMs - 45000) ~/ 2000);
+        // 频谱只解码当前位置附近的短片段。额外采样覆盖最后一帧的窗宽。
+        final mono = lyrics || spectrumStart != null;
         final options = {
           'config': 'no',
           'load-scripts': 'no',
@@ -94,10 +115,18 @@ Int16List decodeSamples(SampleRequest request, {bool lyrics = false}) {
           'ao-pcm-waveheader': 'no',
           'ao-pcm-file': pcm.path,
           'audio-format': 's16',
-          'audio-channels': lyrics ? 'mono' : 'stereo',
-          'audio-samplerate': lyrics ? '16000' : '44100',
-          'start': lyrics ? '0' : '$offset',
-          'length': lyrics ? '1201' : '45',
+          'audio-channels': mono ? 'mono' : 'stereo',
+          'audio-samplerate': mono ? '16000' : '44100',
+          'start': spectrumStart != null
+              ? '$spectrumStart'
+              : lyrics
+              ? '0'
+              : '$offset',
+          'length': spectrumStart != null
+              ? '21'
+              : lyrics
+              ? '1201'
+              : '45',
           'volume': '100',
           'replaygain': 'no',
         };
