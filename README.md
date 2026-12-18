@@ -94,6 +94,14 @@ DIYListen是一款面向Windows x64的本地音乐播放器。把音乐、歌词
 - **换机使用**｜在目标电脑安装或解压播放器，选择“打开曲库”载入导出目录。导出副本不含程序、未匹配资源或备份目录。若想完整保留所有原件，请退出播放器后复制整个曲库目录。
 - **升级程序**｜从“关于与更新”手动检查GitHub正式版。升级前请备份曲库并从托盘完全退出。便携版只替换整个`Windows/`目录，保留数据库和资源目录。安装版不会自动迁移便携版曲库。
 
+## 许可证与源码
+
+Copyright © 2026 sq8161
+
+DIYListen的原创代码采用[GNU通用公共许可证第3版](LICENSE)（`GPL-3.0-only`）。你可以依据该许可证使用、修改和再发布软件。在适用法律允许的范围内，软件不提供任何担保。第三方组件保留各自的许可，详见[第三方软件声明](THIRD_PARTY_NOTICES.md)和[许可文本](THIRD_PARTY_LICENSES.txt)。
+
+在“设置中心”→“关于与更新”查看当前版本和Flutter依赖许可。[版本发布页](https://github.com/sq8161/DIYListen/releases)中的`Sources.zip`附件包含应用源码、依赖材料和构建说明。播放器不包含用户的歌曲、歌词或封面，本项目许可证不授予这些内容的使用权。
+
 <details>
 <summary>从源码运行与构建</summary>
 
@@ -120,5 +128,7 @@ flutter test --concurrency=1
 生成的程序位于`app/build/windows/x64/runner/Release/`。构建后可使用原生播放测试。额外测试可加`--dart-define=CHECK_LOCAL_MUSIC=true`检查本地MP3和FLAC样本，或加`--dart-define=CHECK_NETWORK=true`验证GitHub版本查询。
 
 应用使用Flutter构建界面，SQLite保存曲库，media_kit和libmpv负责播放。主要代码在`app/lib/`，Windows宿主在`app/windows/runner/`，测试在`app/test/`。使用64位Python 3.12执行`python tool/build_msi.py DIYListen.msi`可生成MSI安装包，脚本不会覆盖已有文件。
+
+要生成源码附件，请在独立缓存目录按`app/tool/native_sources.json`下载原生源码包，在其`pub/`子目录按锁文件保存来自pub.dev的`包名-版本.tar.gz`。从`app/`目录运行`python tool/build_sources.py <缓存目录> DIYListen-Sources.zip`。脚本读取Git当前提交并校验依赖摘要，不包含未提交的修改。
 
 </details>

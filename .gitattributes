@@ -1,0 +1,4 @@
+# 文件名：.gitattributes。功能：固定公开授权文件的换行。用途：确保打包与上游原文校验一致。
+/LICENSE text eol=lf
+/THIRD_PARTY_LICENSES.txt text eol=lf
+/THIRD_PARTY_NOTICES.md text eol=lf

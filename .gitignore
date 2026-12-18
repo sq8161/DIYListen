@@ -2,6 +2,10 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
+!/THIRD_PARTY_NOTICES.md
+!/THIRD_PARTY_LICENSES.txt
+!/.gitattributes
 !/app/
 /app/*
 !/app/pubspec.yaml
@@ -11,6 +15,8 @@
 !/app/tool/
 /app/tool/*
 !/app/tool/build_msi.py
+!/app/tool/build_sources.py
+!/app/tool/native_sources.json
 !/app/tool/build_icon.dart
 !/app/windows/
 

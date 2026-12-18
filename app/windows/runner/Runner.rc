@@ -1,4 +1,4 @@
-// Microsoft Visual C++ generated resource script.
+// 文件名：Runner.rc。功能：声明Windows图标、版本及版权。用途：生成播放器可执行文件的系统资源。
 //
 #pragma code_page(65001)
 #include "resource.h"
@@ -93,7 +93,7 @@ BEGIN
             VALUE "FileDescription", "DIYListen" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "DIYListen" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 sq8161. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 sq8161. GPL-3.0-only." "\0"
             VALUE "OriginalFilename", "diylisten.exe" "\0"
             VALUE "ProductName", "DIYListen" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

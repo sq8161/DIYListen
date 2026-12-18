@@ -1,0 +1,142 @@
+{
+  "OpenAL-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "e80cffdca5f6256a8fe1ecde79b8f33c520e15634b9117a3e3513ae1b8ffa666",
+    "url": "https://codeload.github.com/kcat/openal-soft/tar.gz/2e24d1ed773c2fb0f5b85acb9c02acb9c8b5462d"
+  },
+  "brotli-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "e3766fe3ae0f048fc2fa423c730fb87ce0718be4ff19e32817223c1dd50b767e",
+    "url": "https://codeload.github.com/google/brotli/tar.gz/cff58032160406c170a3dc319ad6e7b288cafcc0"
+  },
+  "bzip2.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+    "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
+  },
+  "cmake.tar.gz": {
+    "basis": "workflow-history",
+    "sha256": "d3cb009c33535ea465ddcb9ed78ffde86d6a939bbec1c923bf82ba18ac776589",
+    "url": "https://codeload.github.com/media-kit/libmpv-win32-audio-cmake/tar.gz/1d96d0af091834144b98cc72a7897768d045350a"
+  },
+  "expat.tar.xz": {
+    "basis": "build-recipe",
+    "sha256": "ef2420f0232c087801abf705e89ae65f6257df6b7931d37846a193ef2e8cdcbe",
+    "url": "https://github.com/libexpat/libexpat/releases/download/R_2_5_0/expat-2.5.0.tar.xz"
+  },
+  "ffmpeg-pin.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "aacce24d5bb6c67fbf1e3343bc15a6977ad700cdb4f43c8551f6544fa54ab7ec",
+    "url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/ea3d24bbe3c58b171e55fe2151fc7ffaca3ab3d2"
+  },
+  "freetype-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "015b213d9e0b7f1dd2d79a0ca4ad0f2a61185f583949f39a848ed86c68b63140",
+    "url": "https://codeload.github.com/freetype/freetype/tar.gz/cc732ec6d170057b1c6b1ead7fc131348bcd7e8f"
+  },
+  "fribidi-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "22d7a47bf34d957d15da362bc3a54d1980fcb4b0858027565eadbc0ea0063729",
+    "url": "https://codeload.github.com/fribidi/fribidi/tar.gz/4fc34ed77ee985c19acb818dee1ed27054ddd434"
+  },
+  "harfbuzz-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "f9e51d6127a96117e9d2a6a79e83b32cb83e0a2afde3abc31c363cc886f6c645",
+    "url": "https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/69da5aae028417dacf4c6617e49beb7dfbeb20e3"
+  },
+  "highway-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "10be5bb1e9696ef64f3d10f2cd7e462b7321cf0754943bc7394d052608f5d647",
+    "url": "https://codeload.github.com/google/highway/tar.gz/52da0aa91814c439506838b90af58280aed5669e"
+  },
+  "hls.tar.gz": {
+    "basis": "upstream-before-media-kit-export-change",
+    "sha256": "63523fb4d59f21b7f1f454b25da734a4f5815c448bb6ffef9e90d8c6e6dddbda",
+    "url": "https://codeload.github.com/video-dev/hls.js/tar.gz/refs/tags/v1.4.10"
+  },
+  "lcms2-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "7d61284e49f311bc3206830b919661dbd6e0dc8d8cb94dfc56020b50aa8129f6",
+    "url": "https://codeload.github.com/mm2/Little-CMS/tar.gz/c84094ffb0b1267404b8aa74dc0dfadbb6c72d7c"
+  },
+  "libarchive-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "600ee75a3112ff1b856ae83f0c5ce1074ab90cf6fe822390cede7750c9a31155",
+    "url": "https://codeload.github.com/libarchive/libarchive/tar.gz/2ba3d92706384be14cd376734f3f7ebe5648591e"
+  },
+  "libass.tar.gz": {
+    "basis": "binary-id",
+    "sha256": "9d03234be4ae68221e4e3e0db222cc9518a78415b73553aff1faa857cd65b268",
+    "url": "https://codeload.github.com/libass/libass/tar.gz/5c15c883a4783641f7e71a6a1f440209965eb64f"
+  },
+  "libiconv.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "8f74213b56238c85a50a5329f77e06198771e70dd9a739779f4c02f65d971313",
+    "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.17.tar.gz"
+  },
+  "libjpeg-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "dab490b3302dd7960058f80d08da2fbaf6aecd52159750fe30f851b94b2c1cf8",
+    "url": "https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/c0412b56d66b287817009afca7c105feb674cd7c"
+  },
+  "libjxl.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "74fd39274cac5dacec00b6f869d41996214b72f5db84c8c749844eba4436ba79",
+    "url": "https://codeload.github.com/libjxl/libjxl/tar.gz/5f3cc36bca9e43cf78aa5b819b74b387c638cac5"
+  },
+  "libpng-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "19abca3a30a08f9b3b9478a12b2cdcebe5ffa3825a367a03ebe1ed8f961229d0",
+    "url": "https://codeload.github.com/pnggroup/libpng/tar.gz/b2ef6edbe876726f41e3ed0a5b7de1330065b5f9"
+  },
+  "libunibreak-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "a46fb051ee021db0e7f02e700fcb7fbf8b23dbb61302388148f51314c813366e",
+    "url": "https://codeload.github.com/adah1972/libunibreak/tar.gz/8d0dcf3462bd3f3c48676fce29131dbc4824352b"
+  },
+  "lzo.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072",
+    "url": "https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz"
+  },
+  "mbedtls.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "1b899f355022e8d02c4d313196a0a16af86c5a692456fa99d302915b8cf0320a",
+    "url": "https://codeload.github.com/Mbed-TLS/mbedtls/tar.gz/v3.4.0"
+  },
+  "mpv.tar.gz": {
+    "basis": "binary-id",
+    "sha256": "926dce4dfb918cbbac603ad5d453d453d0036d1e00e77baaf5d76ca99ce7a419",
+    "url": "https://codeload.github.com/mpv-player/mpv/tar.gz/652a1dd90711839acdccc08004056d25514ef2d8"
+  },
+  "mujs-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "9216f2fe23dc8422e7f06e0ab9abddce5d4d83b83a3eafbd10ed92fc51e8c2e7",
+    "url": "https://codeload.github.com/ccxvii/mujs/tar.gz/9f5bc0ff812c2ad550396d3506e5f1328bbcce70"
+  },
+  "nettle-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "bfb928ae8ae731b81ba73c34627ae828c4c03bade27596feef83c94b54fcf20d",
+    "url": "https://codeload.github.com/gnutls/nettle/tar.gz/95fa09b7625aefde380723ef62f6861d9736665f"
+  },
+  "recipe.tar.gz": {
+    "basis": "workflow-history",
+    "sha256": "29078bdc253ce5bced440e8f139c99859333946b724616b8c528eec30c452827",
+    "url": "https://codeload.github.com/media-kit/libmpv-win32-audio-build/tar.gz/cceaebfb4b947b6bdf241bccf6fc65d8811b6cd0"
+  },
+  "uchardet080.tar.xz": {
+    "basis": "reference-snapshot",
+    "sha256": "e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0",
+    "url": "https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz"
+  },
+  "xz-snapshot.tar.gz": {
+    "basis": "reference-snapshot",
+    "sha256": "bb65f071913260f4be495b7750f5bd87152ffb3ed2154402e3c236da63c29d32",
+    "url": "https://codeload.github.com/tukaani-project/xz/tar.gz/d34558388fe1d8929f6478d61dc322eb4f2900af"
+  },
+  "zlib.tar.gz": {
+    "basis": "build-recipe",
+    "sha256": "1525952a0a567581792613a9723333d7f8cc20b87a81f920fb8bc7e3f2251428",
+    "url": "https://codeload.github.com/madler/zlib/tar.gz/v1.2.13"
+  }
+}

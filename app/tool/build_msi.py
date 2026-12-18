@@ -11,6 +11,7 @@ RUNTIME = APP / "build/windows/x64/runner/Release"
 UPGRADE = uuid.UUID("15665ee5-7b8c-4e43-94c1-72d343ce8881")
 ASSETS = "data/flutter_assets/"
 FILES = {
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt",
     "diylisten.exe", "flutter_windows.dll", "libmpv-2.dll",
     "media_kit_libs_windows_audio_plugin.dll", "native_assets.json",
     "data/app.so", "data/icudtl.dat",

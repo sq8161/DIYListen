@@ -1,4 +1,4 @@
-# Project-level configuration.
+# 文件名：CMakeLists.txt。功能：配置Windows构建和运行文件。用途：生成包含许可材料的应用目录。
 cmake_minimum_required(VERSION 3.14)
 project(diylisten LANGUAGES CXX)
 
@@ -106,3 +106,10 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# 把开源许可放到可执行文件旁，便携版和安装版共用同一份离线材料。
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../THIRD_PARTY_NOTICES.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../THIRD_PARTY_LICENSES.txt"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)

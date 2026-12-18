@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'brand.dart';
 import 'desktop_settings.dart';
 
-const appVersion = '1.0.2';
+const appVersion = '1.0.3';
 
 // 只接受三段数字的正式标签，按数值比较，避免把次版本10排在9之前。
 bool isNewer(String candidate, String installed) {
@@ -110,7 +110,28 @@ class _ReleaseCenterState extends State<ReleaseCenter> {
           style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
         ),
       ),
-      const SizedBox(height: 26),
+      const SizedBox(height: 14),
+      const Center(child: Text('© 2026 sq8161 · GPL-3.0-only · 不提供担保')),
+      const SizedBox(height: 8),
+      const SelectableText(
+        '使用Flutter、media_kit及libmpv，含FFmpeg（LGPL-3.0-or-later）。\n'
+        '可在程序目录查看LICENSE和THIRD_PARTY_NOTICES.md。\n'
+        '源码与构建材料见对应版本的发布页。',
+        textAlign: TextAlign.center,
+      ),
+      Center(
+        child: TextButton.icon(
+          onPressed: () => showLicensePage(
+            context: context,
+            applicationName: 'DIYListen',
+            applicationVersion: appVersion,
+            applicationLegalese: '© 2026 sq8161 · GPL-3.0-only',
+          ),
+          icon: const Icon(Icons.description_outlined),
+          label: const Text('查看Flutter与依赖许可'),
+        ),
+      ),
+      const SizedBox(height: 12),
       Center(child: Text(notice, textAlign: TextAlign.center)),
       const SizedBox(height: 18),
       Wrap(
