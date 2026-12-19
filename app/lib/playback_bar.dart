@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'library_model.dart';
 import 'audio_panel.dart';
 import 'playback.dart';
+import 'practice_panel.dart';
 import 'lyric_controller.dart';
 import 'lyric_panel.dart';
 
@@ -65,16 +66,41 @@ class _PlaybackBarState extends State<PlaybackBar> {
       children: [
         Text(playbackTime(position)),
         Expanded(
-          child: Slider(
-            value: position.toDouble(),
-            max: math.max(1.0, duration.toDouble()),
-            onChanged: duration <= 0
-                ? null
-                : (value) => setState(() => preview = value),
-            onChangeEnd: (value) {
-              setState(() => preview = null);
-              model.seek(Duration(milliseconds: value.round()));
-            },
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Slider(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 16,
+                ),
+                value: position.toDouble(),
+                max: math.max(1.0, duration.toDouble()),
+                onChanged: duration <= 0
+                    ? null
+                    : (value) => setState(() => preview = value),
+                onChangeEnd: (value) {
+                  setState(() => preview = null);
+                  model.seek(Duration(milliseconds: value.round()));
+                },
+              ),
+              if (duration > 0)
+                Positioned.fill(
+                  left: 12,
+                  right: 12,
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: ProgressMarks(
+                        model.marks,
+                        model.practice.anchor,
+                        model.practice.segment?.end,
+                        duration,
+                        Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
         Text(playbackTime(duration)),
@@ -196,7 +222,21 @@ class _PlaybackBarState extends State<PlaybackBar> {
                       : Icons.volume_up_outlined,
                 ),
               ),
-              if (width >= 640)
+              IconButton(
+                tooltip: '播放工具 · 片段循环、书签、定时停止',
+                onPressed: () => openPractice(context, model),
+                icon: Icon(
+                  model.stopPlan != null
+                      ? Icons.timer_outlined
+                      : model.practice.anchor != null
+                      ? Icons.repeat_rounded
+                      : Icons.bookmarks_outlined,
+                  color: model.practice.anchor != null || model.stopPlan != null
+                      ? accent
+                      : null,
+                ),
+              ),
+              if (width >= 680)
                 SizedBox(
                   width: 116,
                   child: Slider(

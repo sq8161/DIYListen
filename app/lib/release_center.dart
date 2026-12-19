@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'brand.dart';
 import 'desktop_settings.dart';
 
-const appVersion = '1.5.0';
+const appVersion = '1.6.0';
 
 // 只接受三段数字的正式标签，按数值比较，避免把次版本10排在9之前。
 bool isNewer(String candidate, String installed) {
@@ -20,6 +20,15 @@ bool isNewer(String candidate, String installed) {
   return false;
 }
 
+// 只接受当前仓库正式版入口的标准标签地址，不跟随跳转或解析网页脚本。
+String releaseRedirect(String? location) {
+  final match = RegExp(
+    r'^https://github\.com/sq8161/DIYListen/releases/tag/(v[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8})$',
+  ).firstMatch(location ?? '');
+  if (match == null) throw const FormatException('发布页未返回有效的正式版本');
+  return match[1]!;
+}
+
 // 响应只用于取得版本号，忽略下载链接和富文本。网络失败不阻塞播放器。
 Future<String> latestVersion() async {
   final client = HttpClient()
@@ -32,6 +41,22 @@ Future<String> latestVersion() async {
     );
     request.followRedirects = false;
     final response = await request.close();
+    // 公共网络共用匿名查询额度。限流时只请求正式发布页的响应头，不发送凭据。
+    if (response.statusCode == 429 ||
+        (response.statusCode == 403 &&
+            response.headers.value('x-ratelimit-remaining') == '0')) {
+      await response.drain<void>();
+      final page = await client.headUrl(
+        Uri.https('github.com', '/sq8161/DIYListen/releases/latest'),
+      );
+      page.followRedirects = false;
+      final redirect = await page.close();
+      if (redirect.statusCode == 302)
+        return releaseRedirect(
+          redirect.headers.value(HttpHeaders.locationHeader),
+        );
+      throw HttpException('GitHub发布页返回${redirect.statusCode}');
+    }
     if (response.statusCode != 200)
       throw HttpException('GitHub返回${response.statusCode}');
     final release = jsonDecode(await response.transform(utf8.decoder).join());

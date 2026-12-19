@@ -127,6 +127,8 @@ class AudioEngine extends ChangeNotifier {
   late final StreamSubscription<List<AudioDevice>> deviceStream;
   Track? song;
   double baseVolume = 100, envelope = 1, gain = 0;
+  // 定时停止单独控制衰减，取消时不改写基础音量、均衡器或切歌包络。
+  double sleepGain = 1;
   bool closed = false, analyzing = false, tail = false, scanning = false;
   int fadeTicket = 0, version = 0;
   String status = '', activeDevice = 'auto', appliedFilters = '';
@@ -229,7 +231,10 @@ class AudioEngine extends ChangeNotifier {
 
   // libmpv的音量百分比对应三次方幅度，分贝增益须除以60后再换算。
   double get outputVolume =>
-      (baseVolume * math.pow(10, (gain - settings.headroom) / 60) * envelope)
+      (baseVolume *
+              math.pow(10, (gain - settings.headroom) / 60) *
+              envelope *
+              sleepGain)
           .clamp(0.0, 125.0)
           .toDouble();
   // 静音时保留基础音量的上层状态，所有动态效果统一经过此出口。

@@ -158,7 +158,7 @@ void restore() {
   hours.write(project.db);
   final safety = backups.restore(legacy);
   expect(Collections(project.db).lists, isEmpty);
-  expect(project.db.userVersion, 5);
+  expect(project.db.userVersion, 6);
   backups.restore(safety);
   final result = Collections(project.db);
   expect(result.lists[id]!.ids, [2, 1]);

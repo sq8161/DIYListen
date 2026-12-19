@@ -7,7 +7,15 @@ import 'lyric_painter.dart';
 import 'lyric_settings.dart';
 import 'lyrics.dart';
 
-enum LyricAction { editLine, studio, settings }
+enum LyricAction {
+  editLine,
+  studio,
+  settings,
+  repeatLine,
+  loopStart,
+  loopEnd,
+  cancelLoop,
+}
 
 class LyricBrowser extends StatefulWidget {
   final List<LyricLine> lines;
@@ -142,6 +150,11 @@ class _LyricBrowserState extends State<LyricBrowser> {
       items: const [
         PopupMenuItem(value: LyricAction.editLine, child: Text('编辑这一句')),
         PopupMenuItem(value: LyricAction.studio, child: Text('歌词工坊')),
+        PopupMenuDivider(),
+        PopupMenuItem(value: LyricAction.repeatLine, child: Text('循环这一句')),
+        PopupMenuItem(value: LyricAction.loopStart, child: Text('设为循环起点A')),
+        PopupMenuItem(value: LyricAction.loopEnd, child: Text('循环到这一句结束（B）')),
+        PopupMenuItem(value: LyricAction.cancelLoop, child: Text('取消循环')),
         PopupMenuDivider(),
         PopupMenuItem(value: LyricAction.settings, child: Text('歌词设置')),
       ],

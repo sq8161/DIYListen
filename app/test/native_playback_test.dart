@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:diylisten/library_model.dart';
 import 'package:diylisten/lyric_controller.dart';
 import 'package:diylisten/playback.dart';
+import 'package:diylisten/playback_tools.dart';
+import 'package:diylisten/audio_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart'
     show MediaKit, Media, Player, PlayerConfiguration;
@@ -12,6 +14,12 @@ import 'package:path/path.dart' as path;
 // 在已完成Windows构建的开发机使用随程序分发的音频库，其他平台保留纯逻辑测试。
 void main() {
   final backend = File('build/windows/x64/runner/Release/libmpv-2.dll');
+  test(
+    '片段回绕与间隔、书签、定时淡出及无缝队列停止',
+    () => practicePlayback(backend.absolute.path),
+    skip: !Platform.isWindows || !backend.existsSync(),
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
   test(
     '原生播放、独立快照、静音、跳转、暂停恢复和自然切歌',
     () => playSilence(backend.absolute.path),
@@ -215,6 +223,117 @@ Future<void> checkMusic(String backend) async {
   }
 }
 
+// 在独立的双曲静音项目中联测无缝预载、片段间隔、队尾和定时暂停。
+Future<void> practicePlayback(String backend) async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized(libmpv: backend);
+  final root = Directory.systemTemp.createTempSync('diylisten-practice-');
+  for (final name in ['music', 'cover', 'lyric']) {
+    Directory(path.join(root.path, name)).createSync();
+  }
+  writeSilence(File(path.join(root.path, 'music', 'A.wav')), 5);
+  writeSilence(File(path.join(root.path, 'music', 'B.wav')), 2);
+  final model = LibraryModel(root.path);
+  try {
+    await model.initialize();
+    await waitUntil(
+      () => model.player.state.duration.inSeconds == 5 && !model.opening,
+      model,
+      '加载测试曲库',
+    );
+    final id = model.current!.id;
+    model.audio.settings.mode = TransitionMode.gapless;
+    await model.audio.update(transition: true);
+    await waitUntil(() => model.prepared != null, model, '预载下一首');
+    model.editMarks((journal, id) => journal.save(id, '片段', 400, end: 1350));
+    expect(model.marks.single.end, 1350);
+    model.practice
+      ..limit = 2
+      ..intervalSeconds = 1;
+    await model.startLoop((start: 400, end: 1350));
+    await waitUntil(
+      () => model.practice.pass == 2 && !model.player.state.playing,
+      model,
+      '间隔暂停',
+    );
+    expect(model.prepared, isNull);
+    await waitUntil(
+      () =>
+          model.practice.segment == null &&
+          model.player.state.position.inMilliseconds > 1500,
+      model,
+      '两遍后继续播放',
+    );
+    expect(model.round.heardMs, greaterThan(1300));
+    expect(model.current!.id, id);
+    await model.setVolume(35);
+    model.setStop(
+      StopPlan(
+        StopMode.countdown,
+        deadline: DateTime.now().add(const Duration(milliseconds: 950)),
+      ),
+    );
+    await waitUntil(() => model.audio.sleepGain < .9, model, '结束前淡出');
+    await waitUntil(
+      () => model.stopPlan == null && !model.player.state.playing,
+      model,
+      '倒计时停止',
+    );
+    expect(model.volume, 35);
+    expect(model.audio.sleepGain, 1);
+    model.changeMode(PlayMode.single);
+    model.practice
+      ..limit = 2
+      ..intervalSeconds = 0;
+    await model.startLoop((start: 4000, end: 5000));
+    await waitUntil(() => model.practice.pass == 2, model, '曲尾回绕');
+    expect(model.current!.id, id);
+    await waitUntil(() => model.practice.segment == null, model, '曲尾循环结束');
+    await waitUntil(
+      () =>
+          !model.opening &&
+          model.player.state.playing &&
+          model.player.state.position.inMilliseconds < 2400,
+      model,
+      '单曲循环',
+    );
+    model.setStop(const StopPlan(StopMode.song));
+    await model.seek(const Duration(milliseconds: 4200));
+    await waitUntil(
+      () => model.finished && model.stopPlan == null,
+      model,
+      '本曲结束停止',
+    );
+    expect(model.current!.id, id);
+    model.setStop(const StopPlan(StopMode.queue));
+    await model.toggle();
+    await waitUntil(
+      () => model.preparedId != null && model.preparedId != id,
+      model,
+      '队尾模式越过单曲循环',
+    );
+    await model.seek(const Duration(milliseconds: 4350));
+    await waitUntil(() => model.current!.id != id, model, '无缝切换');
+    await waitUntil(
+      () => model.finished && model.stopPlan == null,
+      model,
+      '队尾停止',
+    );
+    expect(model.queue.mode, PlayMode.single);
+    expect(
+      model.journal
+          .events(0, DateTime.now().millisecondsSinceEpoch)
+          .first
+          .trackId,
+      model.current!.id,
+    );
+  } finally {
+    model.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+    await root.delete(recursive: true);
+  }
+}
+
 // 真实解码错误可能产生多条消息，验证不会跳过正常后继或在全坏队列中空转。
 Future<void> skipInvalid(String backend) async {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -285,6 +404,20 @@ Future<void> editPlayingCopy(String backend) async {
       '预载测试副本',
     );
     final id = model.current!.id;
+    model.practice.limit = 2;
+    await model.setVolume(0, silence: true);
+    await model.startLoop((start: 1200, end: 2100));
+    await waitUntil(
+      () => model.practice.segment == null && model.round.positionMs >= 2200,
+      model,
+      '真实MP3两遍循环',
+    );
+    expect(model.round.heardMs, greaterThan(1150));
+    await model.toggle();
+    expect(
+      model.journal.events(0, DateTime.now().millisecondsSinceEpoch),
+      hasLength(1),
+    );
     model.save(model.current!, rating: 4);
     await model.setVolume(0, silence: true);
     await model.seek(const Duration(seconds: 3));

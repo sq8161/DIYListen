@@ -104,6 +104,8 @@ Map<String, String> copyIndex(
         'lyric_offsets',
         'play_stats',
         'listening_hours',
+        'playback_marks',
+        'playback_events',
         'favorites',
         'playlist_items',
         'preferred_copies',

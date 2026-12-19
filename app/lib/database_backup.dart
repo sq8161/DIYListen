@@ -25,13 +25,18 @@ class DatabaseBackups {
     'sqlite_sequence',
   ];
 
-  static const tables = [
+  static const collectionTables = [
     ...legacyTables,
     'playlists',
     'playlist_items',
     'favorites',
     'preferred_copies',
     'listening_hours',
+  ];
+  static const tables = [
+    ...collectionTables,
+    'playback_marks',
+    'playback_events',
   ];
 
   // 限制读写范围，避免通过项目内的链接把数据库备份到其他位置。
@@ -103,10 +108,14 @@ class DatabaseBackups {
         .single
         .values
         .first;
-    if (version != 4 && version != db.userVersion) {
+    if (version != 4 && version != 5 && version != db.userVersion) {
       throw StateError('备份与当前数据库版本不一致');
     }
-    final expected = version == 4 ? legacyTables : tables;
+    final expected = switch (version) {
+      4 => legacyTables,
+      5 => collectionTables,
+      _ => tables,
+    };
     final rows = db.select(
       "SELECT name, type, sql FROM snapshot.sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type != 'index'",
     );

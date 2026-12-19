@@ -1,5 +1,6 @@
 // 文件名：lyric_panel.dart。功能：提供歌词设置、即时预览与逐行跳转。用途：在曲库及播放页共享桌面歌词控制。
 import 'lyric_browser.dart';
+import 'playback_tools.dart';
 import 'lyric_studio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'lyric_controller.dart';
@@ -454,7 +455,8 @@ class SyncedLyrics extends StatelessWidget {
                 return;
               if (action == LyricAction.settings) {
                 controller.openSettings?.call();
-              } else {
+              } else if (action == LyricAction.editLine ||
+                  action == LyricAction.studio) {
                 showLyricStudio(
                   context,
                   model,
@@ -462,6 +464,36 @@ class SyncedLyrics extends StatelessWidget {
                   initialLine: line,
                   editImmediately: action == LyricAction.editLine,
                 );
+              } else {
+                final range = lyricSegment(
+                  lines,
+                  line,
+                  controller.delay,
+                  model.player.state.duration.inMilliseconds,
+                );
+                final anchor = model.practice.anchor;
+                String? hint;
+                if (action == LyricAction.cancelLoop) {
+                  model.clearLoop();
+                } else if (action == LyricAction.loopStart) {
+                  model.clearLoop(anchor: range.start);
+                  hint = '已设起点A，右键选择最后一句设置终点B';
+                } else if (action == LyricAction.loopEnd && anchor == null) {
+                  hint = '请先右键选择循环起点A';
+                } else {
+                  final start = action == LyricAction.loopEnd
+                      ? anchor!
+                      : range.start;
+                  if (start > range.start || range.end - start < 200) {
+                    hint = '请选择起点之后的有效歌词，片段至少0.2秒';
+                  } else {
+                    model.startLoop((start: start, end: range.end));
+                  }
+                }
+                if (hint != null)
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(SnackBar(content: Text(hint)));
               }
             },
             onConfirm: (position) {

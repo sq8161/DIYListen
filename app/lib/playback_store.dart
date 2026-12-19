@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'package:sqlite3/sqlite3.dart';
 import 'playback.dart';
+import 'playback_journal.dart';
 import 'listening.dart';
 
 class PlaybackStore {
@@ -74,10 +75,12 @@ class PlaybackStore {
     bool muted,
     Map<int, TrackStats> changes, [
     HourlyChanges? hours,
+    PlaybackJournal? journal,
   ]) {
     db.execute('BEGIN IMMEDIATE');
     try {
       hours?.write(db);
+      journal?.write();
       for (final entry in changes.entries) {
         final delta = entry.value;
         db.execute(
@@ -103,6 +106,7 @@ class PlaybackStore {
         ],
       );
       db.execute('COMMIT');
+      journal?.committed();
     } catch (_) {
       db.execute('ROLLBACK');
       rethrow;

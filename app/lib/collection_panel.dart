@@ -4,6 +4,7 @@ import 'collections.dart';
 import 'library_model.dart';
 import 'report_panel.dart';
 import 'playlist_dialog.dart';
+import 'history_panel.dart';
 
 // 输入框内提示重名或非法名称，避免保存失败后丢失用户输入。
 Future<int?> namePlaylist(
@@ -329,6 +330,11 @@ List<Widget> personalNavigation(
         () => select(section),
         selected: model.view == section,
       ),
+    item(
+      Icons.manage_history_rounded,
+      '播放历史',
+      () => openHistory(context, model),
+    ),
     item(Icons.insights_rounded, '听歌报告', () => openReport(context, model)),
     item(Icons.copy_all_rounded, '重复歌曲', () => checkDuplicates(context, model)),
     const Divider(),

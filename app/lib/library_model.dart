@@ -22,6 +22,8 @@ import 'lyrics.dart';
 import 'lyric_workshop.dart';
 import 'playback.dart';
 import 'playback_store.dart';
+import 'playback_journal.dart';
+import 'playback_tools.dart';
 
 // 从启动参数、可执行文件或开发目录向上定位同一个音乐项目，不递归搜索其他磁盘。
 String findRoot(List<String> args) {
@@ -201,6 +203,201 @@ class LibraryModel extends ChangeNotifier {
   bool dirty = false, opening = false, muted = false, finished = false;
   double volume = 100;
   int seekTicket = 0;
+  final practice = PracticeLoop();
+  late final PlaybackJournal journal;
+  List<PlaybackMark> marks = const [];
+  StopPlan? stopPlan;
+  Timer? _sleepTicker, _repeatTimer;
+  int _loopTicket = 0;
+  bool _rewinding = false;
+  int _sleepWindow = 5000;
+
+  // 不对普通顺序播放引入额外队列。启用片段或到点停止时让原生预载遵守相同边界。
+  int? get nextForPlayback {
+    final id = current?.id;
+    if (id == null || practice.segment != null) return null;
+    final plan = stopPlan;
+    return plan == null ? queue.peek(id) : plan.next(queue, id);
+  }
+
+  // 切歌时按稳定编号重载，书签列表不会在播放进度更新时反复查询。
+  void refreshMarks() {
+    marks = current == null ? const [] : journal.marks(current!.id);
+  }
+
+  // 在主连接上写入后刷新播放栏和工具面板，失败时保留已有标记。
+  void editMarks(void Function(PlaybackJournal, int) edit) {
+    if (current == null || closed || restoring) return;
+    try {
+      edit(journal, current!.id);
+      refreshMarks();
+      notifyListeners();
+    } catch (error) {
+      showError('书签保存失败：$error');
+    }
+  }
+
+  // 使尚未到期的间隔和异步跳转失效，防止手动切歌、暂停或关闭后突然恢复播放。
+  void _interruptRepeat() {
+    _loopTicket++;
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+    _rewinding = false;
+  }
+
+  // 单独设A点用于跨多行选段。取消循环保持当前进度，等待期间取消则留在暂停状态。
+  void clearLoop({int? anchor}) {
+    _interruptRepeat();
+    practice.reset(start: anchor);
+    prepareNext();
+    notifyListeners();
+  }
+
+  // 从片段起点开始播放。按歌曲边界停止和片段循环互斥，墙钟倒计时可与练习并用。
+  Future<void> startLoop(Segment range) async {
+    if (opening || current == null || closed) return;
+    if (!PracticeLoop.valid(range, player.state.duration.inMilliseconds)) {
+      showError('请先选起点，终点需至少晚0.2秒且不超过歌曲时长');
+      return;
+    }
+    _interruptRepeat();
+    if (stopPlan != null && stopPlan!.deadline == null) setStop(null);
+    practice.reset(range: range);
+    prepareNext();
+    await _returnToStart(false);
+  }
+
+  // 复用普通跳转的统计基线。曲尾已卸载的音频按原轮次重开，不能让一段复读增加多次播放次数。
+  Future<void> _returnToStart(bool wait) async {
+    final range = practice.segment!;
+    final ticket = ++_loopTicket;
+    _rewinding = true;
+    notifyListeners();
+    try {
+      if (wait && player.state.playing) await player.pause();
+      if (closed || ticket != _loopTicket) return;
+      if (player.state.completed || finished) {
+        round.resetPosition(range.start);
+        await play(current!, autoplay: false, resume: true);
+      } else {
+        await seek(Duration(milliseconds: range.start), internal: true);
+      }
+      if (closed || ticket != _loopTicket) return;
+      _rewinding = false;
+      playRequested = true;
+      if (wait) {
+        _repeatTimer = Timer(Duration(seconds: practice.intervalSeconds), () {
+          if (closed || ticket != _loopTicket) return;
+          _repeatTimer = null;
+          unawaited(player.play());
+          notifyListeners();
+        });
+      } else if (!player.state.playing) {
+        await player.play();
+      }
+      if (!closed && ticket == _loopTicket) notifyListeners();
+    } catch (error) {
+      if (!closed && ticket == _loopTicket) {
+        clearLoop();
+        showError('片段播放失败：$error');
+      }
+    }
+  }
+
+  // 进度和自然结束可能连续到达，同一边界只消费一次。
+  bool _handleLoopEnd() {
+    if (_rewinding || _repeatTimer != null) return true;
+    if (practice.segment == null) return false;
+    if (!practice.repeat()) {
+      clearLoop();
+      return false;
+    }
+    unawaited(_returnToStart(practice.intervalSeconds > 0));
+    return true;
+  }
+
+  // 按实际倍率估算剩余时间。非末曲不提前淡出，倒计时在暂停期间仍继续。
+  int? get remainingMs {
+    final plan = stopPlan;
+    if (plan == null) return null;
+    if (plan.deadline != null)
+      return plan.deadline!
+          .difference(DateTime.now())
+          .inMilliseconds
+          .clamp(0, 86400000);
+    if (nextForPlayback != null ||
+        opening ||
+        player.state.duration <= Duration.zero)
+      return null;
+    return ((player.state.duration - player.state.position).inMilliseconds /
+            player.state.rate)
+        .round()
+        .clamp(0, 0x7fffffff);
+  }
+
+  // 用独立音量因子平滑衰减，取消后不覆盖用户原本的音量或静音选择。
+  void _updateSleepGain() {
+    final plan = stopPlan;
+    final window = plan?.deadline == null
+        ? (player.state.duration.inMilliseconds / player.state.rate)
+              .round()
+              .clamp(1, 5000)
+        : _sleepWindow;
+    final gain = plan?.gain(remainingMs, window) ?? 1.0;
+    if (gain != audio.sleepGain) {
+      audio.sleepGain = gain;
+      unawaited(audio.output());
+    }
+  }
+
+  // 仅倒计时需要定时器，歌曲与队列结束由原生完成事件处理。
+  void setStop(StopPlan? plan) {
+    _sleepTicker?.cancel();
+    stopPlan = plan;
+    if (plan != null && plan.deadline == null) {
+      _interruptRepeat();
+      practice.reset();
+    }
+    if (plan?.deadline != null) {
+      _sleepWindow = remainingMs!.clamp(1, 5000);
+      _sleepTicker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (remainingMs == 0) {
+          unawaited(_expireTimer());
+        } else {
+          _updateSleepGain();
+        }
+      });
+    }
+    _updateSleepGain();
+    prepareNext();
+    notifyListeners();
+  }
+
+  // 到点保留断点并取消待恢复的循环。等正在打开的音频就绪，避免异步打开覆盖暂停。
+  Future<void> _expireTimer() async {
+    _sleepTicker?.cancel();
+    final plan = stopPlan;
+    _interruptRepeat();
+    practice.reset();
+    playRequested = false;
+    while (opening && !closed && stopPlan == plan) {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+    if (closed || stopPlan != plan) return;
+    await player.pause();
+    if (closed || stopPlan != plan) return;
+    setStop(null);
+    persist();
+  }
+
+  // 新一轮清除旧片段和待恢复任务。重新加载标签或曲尾回绕时仍使用原来的实听轮次。
+  void _newRound() {
+    _interruptRepeat();
+    practice.reset();
+    journal.nextRound();
+    if (stopPlan?.deadline == null) audio.sleepGain = 1;
+  }
+
   final tracksById = <int, Track>{};
   Track? current;
   List<LyricLine> lines = [];
@@ -334,6 +531,7 @@ class LibraryModel extends ChangeNotifier {
     final first = playback == null;
     if (first) {
       playback = PlaybackStore(store!.db);
+      journal = PlaybackJournal(store!.db);
       stats = playback!.history();
       try {
         final saved = playback!.restore();
@@ -365,6 +563,9 @@ class LibraryModel extends ChangeNotifier {
       if (current != null) {
         request++;
         current = null;
+        _newRound();
+        marks = const [];
+        setStop(null);
         forgetPrepared();
         audio.select(null);
         lines = [];
@@ -579,7 +780,10 @@ class LibraryModel extends ChangeNotifier {
     if (closed || opening || finished || id == null || !player.state.playing)
       return;
     final length = player.state.duration.inMilliseconds;
-    audio.fadeTail(length - value.inMilliseconds, length);
+    if (_rewinding || _repeatTimer != null) return;
+    if (stopPlan != null) _updateSleepGain();
+    final range = practice.segment;
+    if (range == null) audio.fadeTail(length - value.inMilliseconds, length);
     final result = round.sample(
       value.inMilliseconds,
       player.state.duration.inMilliseconds,
@@ -587,10 +791,12 @@ class LibraryModel extends ChangeNotifier {
       playing: true,
       rate: player.state.rate,
     );
+    if (range != null && value.inMilliseconds >= range.end) _handleLoopEnd();
     if (result.elapsed == 0) return;
     final end = DateTime.now();
     hours.record(id, end, result.elapsed, result.increment);
     final now = end.millisecondsSinceEpoch;
+    journal.record(id, now, result.elapsed);
     for (final totals in [stats, pending]) {
       final item = totals.putIfAbsent(id, TrackStats.new);
       item.elapsedMs += result.elapsed;
@@ -643,6 +849,7 @@ class LibraryModel extends ChangeNotifier {
         muted,
         pending,
         hours,
+        journal,
       );
       hours.entries.clear();
       pending.clear();
@@ -660,6 +867,9 @@ class LibraryModel extends ChangeNotifier {
 
   // 音频成功解码后才预载后继，避免损坏文件在循环模式下连续尝试。
   void durationChanged(Duration duration) {
+    // 暂停预载时可能没有新的进度事件，仍应立刻显示时长并允许选择片段。
+    if (!closed && !player.state.playing && duration > Duration.zero)
+      notifyListeners();
     if (duration > Duration.zero && !opening) prepareNext();
   }
 
@@ -691,7 +901,7 @@ class LibraryModel extends ChangeNotifier {
               current == null)
             return;
           final id = audio.settings.mode == TransitionMode.gapless && !writing
-              ? queue.peek(current!.id)
+              ? nextForPlayback
               : null;
           final song = id == null ? null : find(id);
           final uri = song == null
@@ -740,7 +950,7 @@ class LibraryModel extends ChangeNotifier {
       return;
     final song = find(preparedId!);
     forgetPrepared();
-    if (song == null || current == null || queue.peek(current!.id) != song.id) {
+    if (song == null || current == null || nextForPlayback != song.id) {
       move(1, natural: true);
       return;
     }
@@ -748,6 +958,8 @@ class LibraryModel extends ChangeNotifier {
     failureTimer?.cancel();
     failedTracks.clear();
     current = song;
+    _newRound();
+    refreshMarks();
     round = ListeningRound();
     audio.resetFade();
     audio.select(song);
@@ -768,6 +980,7 @@ class LibraryModel extends ChangeNotifier {
     bool recovering = false,
   }) async {
     if (closed || find(track.id) == null) return;
+    if (!resume) _newRound();
     if (fromList) queue.replace(visible.map(idOf), track.id);
     final ticket = ++request;
     final fade = audio.settings.mode == TransitionMode.fade && autoplay;
@@ -788,6 +1001,7 @@ class LibraryModel extends ChangeNotifier {
     finished = false;
     if (!resume) round = ListeningRound();
     current = track;
+    refreshMarks();
     audio.select(track);
     loadLyrics();
     if (remember) persist();
@@ -817,6 +1031,7 @@ class LibraryModel extends ChangeNotifier {
   // 顺序播放到达末尾后按播放键应从头开始，暂停后则继续当前轮。
   Future<void> toggle() async {
     if (current == null || opening) return;
+    if (_repeatTimer != null || _rewinding) _interruptRepeat();
     if (finished) {
       await play(current!);
       return;
@@ -846,13 +1061,20 @@ class LibraryModel extends ChangeNotifier {
   }
 
   // 歌词与进度条共用跳转入口，连续拖动时只接受最后一次跳转的完成通知。
-  Future<void> seek(Duration position) async {
+  Future<void> seek(Duration position, {bool internal = false}) async {
     if (closed || opening || current == null) return;
     final target = position.inMilliseconds.clamp(
       0,
       player.state.duration.inMilliseconds,
     );
+    if (!internal) {
+      _interruptRepeat();
+      final range = practice.segment;
+      if (range != null && (target < range.start || target >= range.end))
+        clearLoop();
+    }
     if (finished) {
+      journal.nextRound();
       round = ListeningRound(positionMs: target);
       await play(current!, resume: true, autoplay: false);
       return;
@@ -871,6 +1093,7 @@ class LibraryModel extends ChangeNotifier {
         if (!player.state.playing) notifyListeners();
       }
     } catch (error) {
+      if (internal) rethrow;
       showError(error);
     }
   }
@@ -905,6 +1128,7 @@ class LibraryModel extends ChangeNotifier {
       return;
     }
     if (player.state.duration > Duration.zero) {
+      if (_handleLoopEnd()) return;
       move(1, natural: true);
     } else {
       skipFailed('音频时长无效');
@@ -915,9 +1139,15 @@ class LibraryModel extends ChangeNotifier {
   void move(int delta, {bool natural = false}) {
     final id = current?.id;
     if (id == null) return;
-    final target = queue.step(id, delta, natural: natural);
+    final boundary = natural && stopPlan != null && stopPlan!.deadline == null;
+    final target = boundary
+        ? nextForPlayback
+        : queue.step(id, delta, natural: natural);
     if (target == null) {
       finished = true;
+      journal.nextRound();
+      playRequested = false;
+      if (boundary) setStop(null);
       round = ListeningRound();
       persist();
       notifyListeners();
@@ -1194,6 +1424,8 @@ class LibraryModel extends ChangeNotifier {
   // 先停止事件投递，再关闭编辑连接和播放设备。
   @override
   void dispose() {
+    _interruptRepeat();
+    _sleepTicker?.cancel();
     checkpointTimer?.cancel();
     failureTimer?.cancel();
     flush();

@@ -113,6 +113,17 @@ Future<void> rightClickLyrics(WidgetTester tester, bool expanded) async {
   await tester.tap(find.text('编辑这一句'));
   await tester.pumpAndSettle();
   expect(actions, hasLength(2));
+  for (final (label, action) in [
+    ('循环这一句', LyricAction.repeatLine),
+    ('设为循环起点A', LyricAction.loopStart),
+    ('循环到这一句结束（B）', LyricAction.loopEnd),
+    ('取消循环', LyricAction.cancelLoop),
+  ]) {
+    await openMenu();
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+    expect(actions.last.$1, action);
+  }
   expect(seeks, isEmpty);
 }
 

@@ -8,6 +8,7 @@ import 'package:diylisten/library_store.dart';
 import 'package:diylisten/lyric_settings.dart';
 import 'package:diylisten/playback.dart';
 import 'package:diylisten/playback_store.dart';
+import 'package:diylisten/playback_journal.dart';
 import 'package:diylisten/portable.dart';
 import 'package:diylisten/release_center.dart';
 import 'package:diylisten/table_settings.dart';
@@ -19,6 +20,7 @@ import 'native_playback_test.dart' show writeSilence;
 // 只有手动传入开关才访问用户提供的媒体或网络。
 void main() {
   test('按数值比较三段版本号，拒绝预发布和异常文本', versionRules);
+  test('匿名限流后只信任本仓库的正式发布标签', redirectRules);
   test('选中歌曲迁移，过滤队列及歌单，共用封面只复制一次', selection);
   test('拒绝嵌套路径、文件篡改和越界路径，失败不留半成品', interrupted);
   test('启动快照同日去重，损坏的表格和歌词偏好独立恢复', recovery);
@@ -40,6 +42,21 @@ void main() {
     liveRelease,
     skip: !const bool.fromEnvironment('CHECK_NETWORK'),
   );
+}
+
+// 不访问网络也能验证错误仓库、跨站和预发布版本被拒绝。
+void redirectRules() {
+  const prefix = 'https://github.com/sq8161/DIYListen/releases/tag/';
+  expect(releaseRedirect('${prefix}v1.6.0'), 'v1.6.0');
+  for (final address in [
+    null,
+    '${prefix}v1.6.0-beta',
+    '${prefix}v1.6.0?redirect=bad',
+    'https://github.com/other/DIYListen/releases/tag/v1.6.0',
+    'https://example.com/sq8161/DIYListen/releases/tag/v1.6.0',
+  ]) {
+    expect(() => releaseRedirect(address), throwsFormatException);
+  }
 }
 
 // 数字版本递增才提示，不能将未知字符串视为可下载的版本。
@@ -81,7 +98,11 @@ Future<ExportPlan> fixture() async {
     final list = personal.saveName('清晨');
     personal.replace(list, ids.reversed);
     personal.like(ids, true);
+    final journal = PlaybackJournal(store.db);
     for (final song in songs) {
+      journal
+        ..save(song.id, '前奏', 250)
+        ..record(song.id, 2000, 700);
       store.edit(song.id, song.title, '歌手', '专辑', cover, lyric);
       store.rate(song.id, 4);
     }
@@ -92,6 +113,8 @@ Future<ExportPlan> fixture() async {
       33,
       true,
       {},
+      null,
+      journal,
     );
     final library = store.snapshot();
     return (
@@ -129,6 +152,13 @@ Future<void> selection() async {
       ids.reversed.toList(),
     );
     expect(Collections(exported.db).favorites.length, 2);
+    final journal = PlaybackJournal(exported.db);
+    expect(
+      journal.events(0, 3000).map((event) => event.trackId).toSet(),
+      ids.toSet(),
+    );
+    expect(exported.db.select('SELECT * FROM playback_marks'), hasLength(2));
+    expect(journal.marks(ids.first).single.start, 250);
     expect(exported.db.select('PRAGMA foreign_key_check'), isEmpty);
   } finally {
     exported.close();
