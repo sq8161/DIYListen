@@ -262,7 +262,7 @@ class DesktopController extends ChangeNotifier {
       settings.look.mode = BackgroundMode.gradient;
     }
     if (!Platform.isWindows) return;
-    playback = model.player.stream.playing.listen((_) => publishMedia());
+    playback = model.playingEvents.listen((_) => publishMedia());
     unawaited(publishMedia());
     unawaited(setTray(settings.closeToTray));
     unawaited(register());

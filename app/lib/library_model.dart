@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' show Media, Player, Playlist;
 import 'audio_engine.dart';
+import 'crossfade.dart';
 import 'package:path/path.dart' as path;
 
 import 'catalog.dart';
@@ -47,7 +48,13 @@ String findRoot(List<String> args) {
 
 class LibraryModel extends ChangeNotifier {
   final String root;
-  final Player player = Player();
+  Player player = Player();
+  final _positions = StreamController<Duration>.broadcast();
+  final _playing = StreamController<bool>.broadcast();
+  // 常驻桌面组件只订阅稳定的播放时钟，不持有某一台会被替换的播放器。
+  Stream<Duration> get positionEvents => _positions.stream;
+  // 预载的暂停和旧歌曲的结束均不作用于系统媒体按键或频谱。
+  Stream<bool> get playingEvents => _playing.stream;
   late final AudioEngine audio;
   Media? prepared;
   int? preparedId;
@@ -217,7 +224,11 @@ class LibraryModel extends ChangeNotifier {
     final id = current?.id;
     if (id == null || practice.segment != null) return null;
     final plan = stopPlan;
-    return plan == null ? queue.peek(id) : plan.next(queue, id);
+    if (plan != null && plan.deadline == null) return plan.next(queue, id);
+    return audio.settings.mode == TransitionMode.gapless ||
+            audio.settings.mode == TransitionMode.crossfade
+        ? queue.previewNext(id)
+        : queue.peek(id);
   }
 
   // 切歌时按稳定编号重载，书签列表不会在播放进度更新时反复查询。
@@ -262,6 +273,7 @@ class LibraryModel extends ChangeNotifier {
     }
     _interruptRepeat();
     if (stopPlan != null && stopPlan!.deadline == null) setStop(null);
+    audio.cancelOverlap();
     practice.reset(range: range);
     prepareNext();
     await _returnToStart(false);
@@ -414,15 +426,39 @@ class LibraryModel extends ChangeNotifier {
       libraryPath: libraryPath,
     );
     monitor = LibraryMonitor(root, accept, showError);
+    audio.onDisconnect = () {
+      _interruptRepeat();
+      playRequested = false;
+      audio.resetFade();
+    };
   }
-  // 先在后台建立数据库，再在主隔离区开启独立的轻量编辑连接。
-  Future<void> initialize() async {
+  // 交叉淡化时一次性转移所有事件监听，尾音结束不能推进新歌曲的队列。
+  void _listenToPlayer() {
+    for (final watcher in watchers) {
+      unawaited(watcher.cancel());
+    }
+    watchers.clear();
     watchers.add(player.stream.playlist.listen(advancePrepared));
     watchers.add(player.stream.duration.listen(durationChanged));
     watchers.add(player.stream.completed.listen(onComplete));
     watchers.add(player.stream.error.listen(playbackError));
-    watchers.add(player.stream.position.listen(onPosition));
-    watchers.add(player.stream.playing.listen(onPlaying));
+    watchers.add(
+      player.stream.position.listen((time) {
+        _positions.add(time);
+        onPosition(time);
+      }),
+    );
+    watchers.add(
+      player.stream.playing.listen((playing) {
+        _playing.add(playing);
+        onPlaying(playing);
+      }),
+    );
+  }
+
+  // 先在后台建立数据库，再在主隔离区开启独立的轻量编辑连接。
+  Future<void> initialize() async {
+    _listenToPlayer();
     checkpointTimer = Timer.periodic(const Duration(seconds: 3), checkpoint);
     final warning = await compute(protectStartup, root);
     if (closed) return;
@@ -563,6 +599,7 @@ class LibraryModel extends ChangeNotifier {
       if (current != null) {
         request++;
         current = null;
+        audio.cancelOverlap();
         _newRound();
         marks = const [];
         setStop(null);
@@ -812,13 +849,59 @@ class LibraryModel extends ChangeNotifier {
       flush();
       notifyListeners();
     }
+    if (audio.settings.mode == TransitionMode.crossfade &&
+        range == null &&
+        !writing &&
+        !restoring) {
+      _crossfade(length, value.inMilliseconds);
+    }
+  }
+
+  // 按墙钟时间预载后继，首尾短曲各自最多覆盖一半。若后继尚未就绪，保留正常换曲路径。
+  void _crossfade(int length, int position) {
+    final mix = audio.overlap;
+    if (mix.outgoing != null || length <= 0 || position >= length) return;
+    final rate = audio.settings.rate;
+    final window = overlapLength(audio.settings.crossfadeMs, length, rate);
+    final left = ((length - position) / rate).round();
+    if (left > window + 2500 || left < 100 || window < 200) return;
+    final id = nextForPlayback;
+    final song = id == null ? null : find(id);
+    if (song == null || song.id == current?.id) return;
+    final filename = path.join(root, song.file);
+    if (mix.target != id || mix.file != filename) {
+      unawaited(
+        mix.preload(
+          song.id,
+          filename,
+          (candidate) => audio.configure(candidate, standby: true),
+        ),
+      );
+      return;
+    }
+    final ready = mix.ready;
+    if (ready == null ||
+        left > overlapLength(window, ready.state.duration.inMilliseconds, rate))
+      return;
+    final incoming = mix.take();
+    audio.adopt(incoming, left);
+    player = incoming;
+    _listenToPlayer();
+    _acceptPrepared(song);
+    unawaited(
+      incoming.play().catchError((Object error) {
+        if (!closed && player == incoming) playbackError(error);
+      }),
+    );
   }
 
   // 暂停时立即保存，并切断暂停前后的采样基线。
   void onPlaying(bool playing) {
     if (closed || opening) return;
     round.resetPosition(round.positionMs);
+    if (playing) audio.refreshOutput();
     if (!playing) {
+      audio.cancelOverlap();
       flush();
       notifyListeners();
     }
@@ -876,6 +959,10 @@ class LibraryModel extends ChangeNotifier {
   // 每次最多向原生列表追加一首。串行处理增删，避免重排队列时删错正在播放的项目。
   void prepareNext() {
     if (closed || opening || finished || current == null) return;
+    if (audio.overlap.target != null &&
+        (writing || audio.overlap.target != nextForPlayback)) {
+      audio.cancelOverlap();
+    }
     if (prepared == null &&
         audio.settings.mode != TransitionMode.gapless &&
         player.state.playlist.medias.length < 2)
@@ -954,6 +1041,12 @@ class LibraryModel extends ChangeNotifier {
       move(1, natural: true);
       return;
     }
+    _acceptPrepared(song);
+  }
+
+  // 无缝和交叉淡化共用曲目信息切换，重叠时间只记在已接管的新一首上。
+  void _acceptPrepared(Track song) {
+    queue.acceptNext(current!.id, song.id);
     request++;
     failureTimer?.cancel();
     failedTracks.clear();
@@ -980,6 +1073,7 @@ class LibraryModel extends ChangeNotifier {
     bool recovering = false,
   }) async {
     if (closed || find(track.id) == null) return;
+    audio.cancelOverlap();
     if (!resume) _newRound();
     if (fromList) queue.replace(visible.map(idOf), track.id);
     final ticket = ++request;
@@ -1063,6 +1157,7 @@ class LibraryModel extends ChangeNotifier {
   // 歌词与进度条共用跳转入口，连续拖动时只接受最后一次跳转的完成通知。
   Future<void> seek(Duration position, {bool internal = false}) async {
     if (closed || opening || current == null) return;
+    audio.cancelOverlap();
     final target = position.inMilliseconds.clamp(
       0,
       player.state.duration.inMilliseconds,
@@ -1348,6 +1443,8 @@ class LibraryModel extends ChangeNotifier {
         }
         if (changes.isNotEmpty) {
           // 写回期间停止预载，避免下一首也被解码器持有。
+          audio.cancelOverlap();
+          await audio.overlap.released;
           prepareNext();
           await preparing;
           // 即使暂停，libmpv也会持有当前文件的句柄。仅在目标包含当前歌曲时释放。
@@ -1435,6 +1532,8 @@ class LibraryModel extends ChangeNotifier {
       subscription.cancel();
     }
     audio.dispose();
+    unawaited(_positions.close());
+    unawaited(_playing.close());
     store?.close();
     player.dispose();
     super.dispose();

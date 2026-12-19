@@ -17,6 +17,7 @@ class PlayQueue {
   PlayMode mode;
   final List<int> original;
   final List<int> order;
+  List<int>? _reservedOrder;
   // 保存当前次序及随机前的顺序，切回顺序模式后仍能沿用原列表。
   PlayQueue({
     this.mode = PlayMode.sequential,
@@ -29,6 +30,7 @@ class PlayQueue {
 
   // 双击时冻结当时的视图，切库、改排序和搜索不会触发此操作。
   void replace(Iterable<int> ids, int start) {
+    _reservedOrder = null;
     original
       ..clear()
       ..addAll(ids.toSet());
@@ -40,6 +42,7 @@ class PlayQueue {
 
   // 每轮把全部曲目随机排列一次，首轮保留起播曲，换轮避免紧邻重复。
   void shuffle(int current, {bool newCycle = false}) {
+    _reservedOrder = null;
     order.remove(current);
     order.shuffle(random);
     order.insert(
@@ -51,6 +54,7 @@ class PlayQueue {
   // 模式变更只调整后续顺序，当前音频不重新加载。
   void changeMode(PlayMode next, int current) {
     if (next == mode) return;
+    _reservedOrder = null;
     if (next == PlayMode.shuffle) shuffle(current);
     if (mode == PlayMode.shuffle)
       order
@@ -59,13 +63,44 @@ class PlayQueue {
     mode = next;
   }
 
-  // 预载只能查看已确定的下一首。随机轮结束时仍由正式换轮操作生成新顺序。
+  // 普通预览不产生随机数，只有明确要求提前解码时才安排下一轮。
   int? peek(int current) {
     final index = order.indexOf(current);
     if (index < 0) return null;
     if (mode == PlayMode.single) return current;
     if (index + 1 < order.length) return order[index + 1];
     return mode == PlayMode.loop ? order.first : null;
+  }
+
+  // 在队尾预排下一轮但不提前改变界面、断点或当前顺序，连续的预载请求始终命中同一首。
+  int? previewNext(int current) {
+    if (mode != PlayMode.shuffle || order.isEmpty || order.last != current)
+      return peek(current);
+    if (_reservedOrder == null) {
+      final upcoming = List<int>.of(order)
+        ..removeLast()
+        ..shuffle(random);
+      upcoming.insert(
+        upcoming.isEmpty ? 0 : 1 + random.nextInt(upcoming.length),
+        current,
+      );
+      _reservedOrder = upcoming;
+    }
+    return _reservedOrder!.first;
+  }
+
+  // 只有下一首真正接管音频后才切换随机排列。队列编辑会使旧预排失效。
+  void acceptNext(int current, int next) {
+    final upcoming = _reservedOrder;
+    if (upcoming == null ||
+        mode != PlayMode.shuffle ||
+        order.last != current ||
+        upcoming.first != next)
+      return;
+    order
+      ..clear()
+      ..addAll(upcoming);
+    _reservedOrder = null;
   }
 
   // 自然结束尊重停止与复读，手动上一首、下一首仍可越过单曲循环。
@@ -76,7 +111,11 @@ class PlayQueue {
     if (next >= order.length) {
       if (natural && mode == PlayMode.sequential) return null;
       if (mode == PlayMode.shuffle) {
-        shuffle(current, newCycle: true);
+        if (_reservedOrder != null && order.last == current) {
+          acceptNext(current, _reservedOrder!.first);
+        } else {
+          shuffle(current, newCycle: true);
+        }
         return order.first;
       }
     }
@@ -99,6 +138,7 @@ class PlayQueue {
   // 每首歌在队列内仅保留一份，重复添加时移动到指定位置。
   void enqueue(int id, int current, {bool next = false}) {
     if (id == current) return;
+    _reservedOrder = null;
     for (final ids in [original, order]) {
       ids.remove(id);
       ids.insert(next ? ids.indexOf(current) + 1 : ids.length, id);
@@ -107,6 +147,7 @@ class PlayQueue {
 
   // Flutter的onReorderItem已将目标下标换算为移除之后的位置。
   void reorder(int from, int to) {
+    _reservedOrder = null;
     order.insert(to, order.removeAt(from));
     if (mode != PlayMode.shuffle)
       original
@@ -116,6 +157,7 @@ class PlayQueue {
 
   // 移出队列不删除媒体库歌曲。
   void remove(int id) {
+    _reservedOrder = null;
     original.remove(id);
     order.remove(id);
   }
@@ -124,6 +166,7 @@ class PlayQueue {
   void retain(Set<int> available) {
     original.retainWhere(available.contains);
     order.retainWhere(available.contains);
+    if (_reservedOrder?.length != order.length) _reservedOrder = null;
   }
 
   // 编码两种次序，重开播放器也不会打乱未听完的随机序列。

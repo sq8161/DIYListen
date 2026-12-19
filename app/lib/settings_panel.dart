@@ -211,7 +211,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.graphic_eq_rounded),
           title: const Text('音频增强'),
-          subtitle: const Text('均衡器、倍速、音量标准化、切歌方式与输出设备'),
+          subtitle: const Text('均衡器、独立变调、响度、播放衔接与输出设备'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => showAudioPanel(context, model.audio),
         ),

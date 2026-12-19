@@ -10,6 +10,7 @@
 #include "win32_window.h"
 #include "desktop_shell.h"
 #include "desktop_lyrics.h"
+#include "audio_session.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -43,6 +44,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<Value>> desktop_;
   std::unique_ptr<DesktopShell> shell_;
   unsigned int registered_ = 0;
+  AudioBalance balance_;
 
   // The project to run.
   flutter::DartProject project_;

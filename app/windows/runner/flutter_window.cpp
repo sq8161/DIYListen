@@ -62,6 +62,7 @@ bool FlutterWindow::OnCreate() {
 
 // 窗口关闭时释放子视图，避免继续向已释放的引擎传递消息。
 void FlutterWindow::OnDestroy() {
+  balance_.Reset();
   ConfigureKeys(0);
   shell_.reset();
   desktop_.reset();
@@ -271,7 +272,9 @@ void FlutterWindow::BindDesktop() {
         return;
       }
     }
-    if (call.method_name() == "mode" && args->size() == 2) {
+    if (call.method_name() == "audioBalance" && args->size() == 1) {
+      result->Success(Value(balance_.Apply(std::get<int>(args->front()))));
+    } else if (call.method_name() == "mode" && args->size() == 2) {
       result->Success(Value(shell_->SetMode(std::get<int>(args->front()),
                                              std::get<int>(args->at(1)) == 1)));
     } else if (call.method_name() == "pin" && args->size() == 1) {

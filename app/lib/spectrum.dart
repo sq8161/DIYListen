@@ -177,7 +177,7 @@ class _SpectrumState extends State<MusicSpectrum> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    player = widget.model.player.stream.playing.listen((_) => schedule());
+    player = widget.model.playingEvents.listen((_) => schedule());
     widget.cache.addListener(update);
   }
 

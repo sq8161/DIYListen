@@ -30,7 +30,7 @@ class LyricController extends ChangeNotifier {
   LyricController(this.model, {this.openSettings}) {
     model.addListener(sync);
     if (Platform.isWindows) channel.setMethodCallHandler(handleNative);
-    subscription = model.player.stream.position.listen((_) => render());
+    subscription = model.positionEvents.listen((_) => render());
   }
 
   // 切歌只读取新曲目的校准值，扫描和换页不会重设歌词样式。

@@ -251,10 +251,7 @@ class _PlaybackBarState extends State<PlaybackBar> {
                   listenable: model.audio,
                   builder: (context, child) {
                     final effects = model.audio.settings;
-                    final active =
-                        effects.equalizer ||
-                        effects.normalize ||
-                        effects.rate != 1;
+                    final active = effects.enhanced;
                     return IconButton(
                       tooltip: '音频增强',
                       onPressed: () => showAudioPanel(context, model.audio),
