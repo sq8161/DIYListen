@@ -6,12 +6,16 @@ import 'smart_library.dart';
 class SmartEditor extends StatefulWidget {
   final SmartLibrary? initial;
   final List<Track> tracks;
+  final List<Track>? currentTracks;
+  final RuleContext contextData;
   final List<SmartLibrary> libraries;
   // 编辑对话框使用独立草稿，取消时不改变原规则。
   const SmartEditor({
     super.key,
     this.initial,
     required this.tracks,
+    this.currentTracks,
+    this.contextData = const RuleContext(),
     required this.libraries,
   });
   // 每次打开时重新从持久化规则初始化草稿。
@@ -24,6 +28,20 @@ class _SmartEditorState extends State<SmartEditor> {
   late final List<Criterion> rules;
   late String folder;
   late bool matchAll;
+  final optionsByField = <Field, List<String>>{};
+  // 从当前来源收集不重复的候选值，避免每次输入都重新遍历和排序整库。
+  List<String> suggestions(Field field) =>
+      optionsByField.putIfAbsent(field, () {
+        if (field == Field.rating) return ['0', '1', '2', '3', '4', '5'];
+        if (field.numeric && field != Field.year || field.flag) return [];
+        final options = <String>{};
+        for (final track in widget.tracks) {
+          options.addAll(Criterion.valuesOf(track, field));
+          if (options.length > 300) return [];
+        }
+        options.remove('');
+        return options.toList()..sort();
+      });
   final rowKeys = <Key>[];
   // 初次创建以歌手精确匹配为默认值，适用于合唱成员。
   @override
@@ -66,7 +84,7 @@ class _SmartEditorState extends State<SmartEditor> {
         return '已有同名智能库';
     }
     for (final rule in rules) {
-      if (!rule.valid) return '请填写每条条件，评分范围为0至5';
+      if (!rule.valid) return '请检查条件，评分为0至5，年份为1至9999';
     }
     return null;
   }
@@ -79,15 +97,8 @@ class _SmartEditorState extends State<SmartEditor> {
   // 文本字段可输入自由值，也能从当前曲库中选取已存在的属性。
   Widget condition(int index) {
     final item = rules[index];
-    final numeric = item.field == Field.rating;
-    final options = <String>{};
-    for (final song in widget.tracks) {
-      options.addAll(Criterion.valuesOf(song, item.field));
-    }
-    options.remove('');
-    final choices = numeric
-        ? ['0', '1', '2', '3', '4', '5']
-        : (options.toList()..sort());
+    final numeric = item.field.numeric;
+    final choices = suggestions(item.field);
     // 在候选菜单选择后替换草稿并刷新输入框。
     void chooseValue(String value) {
       rowKeys[index] = UniqueKey();
@@ -105,17 +116,18 @@ class _SmartEditorState extends State<SmartEditor> {
           ],
           onChanged: (field) {
             rowKeys[index] = UniqueKey();
-            replace(index, Criterion(field!, Comparison.equal, ''));
+            if (field != null)
+              replace(
+                index,
+                Criterion(field, Comparison.equal, field.flag ? 'yes' : ''),
+              );
           },
         ),
         const SizedBox(width: 10),
         DropdownButton<Comparison>(
           value: item.comparison,
           items: [
-            for (final comparison in [
-              Comparison.equal,
-              numeric ? Comparison.atLeast : Comparison.contains,
-            ])
+            for (final comparison in item.field.operators)
               DropdownMenuItem(
                 value: comparison,
                 child: Text(comparison.label),
@@ -126,33 +138,61 @@ class _SmartEditorState extends State<SmartEditor> {
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: TextFormField(
-            initialValue: item.value,
-            decoration: InputDecoration(
-              hintText: numeric ? '0至5星' : '输入或选择',
-              isDense: true,
-              suffixIcon: choices.isEmpty
-                  ? null
-                  : PopupMenuButton<String>(
-                      tooltip: '从现有属性选择',
-                      icon: const Icon(Icons.arrow_drop_down),
-                      onSelected: chooseValue,
-                      itemBuilder: (_) => [
-                        for (final value in choices)
-                          PopupMenuItem(
-                            value: value,
-                            child: Text(
-                              value,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
+          child: item.comparison.unary
+              ? const Text('无需填写')
+              : item.field.flag
+              ? DropdownButton<String>(
+                  value: item.value,
+                  isExpanded: true,
+                  items: [
+                    DropdownMenuItem(
+                      value: 'yes',
+                      child: Text(item.field == Field.favorite ? '已喜欢' : '已有'),
                     ),
-            ),
-            onChanged: (value) =>
-                replace(index, Criterion(item.field, item.comparison, value)),
-          ),
+                    DropdownMenuItem(
+                      value: 'no',
+                      child: Text(item.field == Field.favorite ? '未喜欢' : '缺失'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) chooseValue(value);
+                  },
+                )
+              : TextFormField(
+                  initialValue: item.value,
+                  decoration: InputDecoration(
+                    hintText: item.field == Field.rating
+                        ? '0至5星'
+                        : item.field == Field.year
+                        ? '如2024'
+                        : numeric
+                        ? '非负整数'
+                        : '输入或选择',
+                    isDense: true,
+                    suffixIcon: choices.isEmpty
+                        ? null
+                        : PopupMenuButton<String>(
+                            tooltip: '从现有属性选择',
+                            icon: const Icon(Icons.arrow_drop_down),
+                            onSelected: chooseValue,
+                            itemBuilder: (_) => [
+                              for (final value in choices)
+                                PopupMenuItem(
+                                  value: value,
+                                  child: Text(
+                                    value,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                          ),
+                  ),
+                  onChanged: (value) => replace(
+                    index,
+                    Criterion(item.field, item.comparison, value),
+                  ),
+                ),
         ),
         IconButton(
           tooltip: '移除此条件',
@@ -180,11 +220,22 @@ class _SmartEditorState extends State<SmartEditor> {
   @override
   Widget build(BuildContext context) {
     final error = validate(), library = draft;
-    final matched = widget.tracks.where(library.matches).length;
+    final temporary = widget.currentTracks != null;
+    final ready = rules.every((item) => item.valid);
+    // 临时筛选叠加搜索和已有来源，建库只保存显式规则，分别显示两种数量。
+    bool accepts(Track track) => library.matches(track, widget.contextData);
+    final matched = ready ? widget.tracks.where(accepts).length : 0;
+    final current = ready ? widget.currentTracks?.where(accepts).length : 0;
     return AlertDialog(
-      title: Text(widget.initial == null ? '新建智能库' : '编辑智能库'),
+      title: Text(
+        temporary
+            ? '高级筛选'
+            : widget.initial == null
+            ? '新建智能库'
+            : '编辑智能库',
+      ),
       content: SizedBox(
-        width: 500,
+        width: 560,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -192,9 +243,9 @@ class _SmartEditorState extends State<SmartEditor> {
             children: [
               TextField(
                 controller: name,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: '库名称',
+                autofocus: !temporary,
+                decoration: InputDecoration(
+                  labelText: temporary ? '另存为智能库时填写名称' : '库名称',
                   hintText: '例如，我的无损收藏',
                 ),
                 onChanged: (_) => setState(() {}),
@@ -242,7 +293,11 @@ class _SmartEditorState extends State<SmartEditor> {
                 condition(index),
               const SizedBox(height: 18),
               Text(
-                error ?? '当前匹配$matched首歌曲，曲库变化后自动更新',
+                temporary
+                    ? !ready
+                          ? '请填写有效条件，数值使用非负整数，评分最高5星'
+                          : '当前列表匹配$current首 · 另存为智能库匹配$matched首\n另存时只使用来源目录和已填条件，不包含搜索词及当前列表限制。'
+                    : error ?? '当前匹配$matched首歌曲，曲库变化后自动更新',
                 style: TextStyle(color: Theme.of(context).colorScheme.primary),
               ),
             ],
@@ -250,16 +305,46 @@ class _SmartEditorState extends State<SmartEditor> {
         ),
       ),
       actions: [
+        if (temporary && widget.initial != null)
+          TextButton(
+            onPressed: () => Navigator.pop(context, const SmartLibrary('', [])),
+            child: const Text('清除筛选'),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),
-        FilledButton(
-          onPressed: error == null
-              ? () => Navigator.pop(context, library)
-              : null,
-          child: const Text('保存'),
-        ),
+        if (temporary && error != null && name.text.trim().isNotEmpty && ready)
+          Text(error),
+        if (temporary)
+          FilledButton.tonal(
+            onPressed: error == null
+                ? () => Navigator.pop(context, library)
+                : null,
+            child: const Text('另存为智能库'),
+          ),
+        if (temporary)
+          FilledButton(
+            onPressed: ready
+                ? () => Navigator.pop(
+                    context,
+                    SmartLibrary(
+                      '',
+                      library.criteria,
+                      folder: folder,
+                      matchAll: matchAll,
+                    ),
+                  )
+                : null,
+            child: const Text('应用筛选'),
+          )
+        else
+          FilledButton(
+            onPressed: error == null
+                ? () => Navigator.pop(context, library)
+                : null,
+            child: const Text('保存'),
+          ),
       ],
     );
   }

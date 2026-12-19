@@ -56,6 +56,19 @@ class LibraryModel extends ChangeNotifier {
   late final LibraryMonitor monitor;
   LibraryStore? store;
   List<SmartLibrary> custom = [];
+  SmartLibrary? temporaryFilter;
+  // 所有规则共享同一时刻的收藏、统计和资源索引。
+  RuleContext get ruleContext => RuleContext(
+    catalog: catalog,
+    stats: stats,
+    favorites: collections?.favorites ?? const {},
+  );
+  // 临时筛选只作用于浏览范围，队列仍使用起播快照。
+  void applyFilter(SmartLibrary? rule) {
+    temporaryFilter = rule;
+    notifyListeners();
+  }
+
   int? selectedRule, playlistId;
   CollectionView view = CollectionView.library;
   Collections? collections;
@@ -115,7 +128,11 @@ class LibraryModel extends ChangeNotifier {
 
   // 只有在完整歌单的自定义顺序下才能把行号映射回持久化顺序。
   bool get canReorder =>
-      playlist != null && query.isEmpty && !table.grouped && sort == '默认顺序';
+      playlist != null &&
+      temporaryFilter == null &&
+      query.isEmpty &&
+      !table.grouped &&
+      sort == '默认顺序';
   // 恢复视图的时间顺序或歌单顺序，保留用户自定义列。
   void restoreOrder() {
     table.grouped = false;
@@ -409,6 +426,7 @@ class LibraryModel extends ChangeNotifier {
     playlistId = list;
     filter = name;
     selectedRule = rule;
+    temporaryFilter = null;
     query = '';
     if (store != null) table = TableSettings.load(store!.db, scope);
     notifyListeners();
@@ -480,6 +498,7 @@ class LibraryModel extends ChangeNotifier {
       scope,
       filter,
       selected,
+      temporaryFilter,
       query,
       sort,
       descending,
@@ -492,8 +511,10 @@ class LibraryModel extends ChangeNotifier {
   }
 
   // 对查询词只标准化一次，后续输入复用歌曲的搜索文本。
-  List<Track> filteredSongs() {
+  List<Track> filteredSongs({bool ignoreTemporary = false}) {
     final needle = keyOf(query);
+    final context = ruleContext;
+    final extra = ignoreTemporary ? null : temporaryFilter;
     final result = <Track>[];
     final rule = selected;
     final source = view == CollectionView.playlist
@@ -507,7 +528,8 @@ class LibraryModel extends ChangeNotifier {
       if (view == CollectionView.recent &&
           (stats[track.id]?.lastPlayed ?? 0) == 0)
         continue;
-      if (rule != null && !rule.matches(track)) continue;
+      if (rule != null && !rule.matches(track, context)) continue;
+      if (extra != null && !extra.matches(track, context)) continue;
       if (filter.isNotEmpty &&
           filter != '专辑 · ${track.album}' &&
           !artistsOf(track.artist).contains(filter))
@@ -575,7 +597,8 @@ class LibraryModel extends ChangeNotifier {
       item.lastPlayed = now;
       if (result.increment) item.plays++;
     }
-    if (view == CollectionView.recent ||
+    if (result.increment ||
+        view == CollectionView.recent ||
         const {'播放次数', '累计时长', '最近播放'}.contains(sort))
       _visible = null;
     dirty = true;

@@ -91,7 +91,7 @@ class Collections {
   }
 
   // 创建或重命名歌单时不改变曲目关系，名称前后的空白不参与判重。
-  int saveName(String input, {int? id}) {
+  String validatedName(String input, {int? id}) {
     final name = input.trim();
     if (name.isEmpty || name.runes.length > 40)
       throw const FormatException('请输入1至40个字符');
@@ -99,6 +99,26 @@ class Collections {
       (list) => list.id != id && list.name.toLowerCase() == name.toLowerCase(),
     ))
       throw const FormatException('歌单名称已存在');
+    return name;
+  }
+
+  // 一次事务创建新歌单和全部成员，任何一首写入失败都不留下空歌单。
+  int importList(String input, Iterable<int> tracks) {
+    final name = validatedName(input);
+    final ordered = tracks.toSet();
+    if (ordered.isEmpty) throw const FormatException('请选择至少一首歌曲');
+    late int id;
+    commit(() {
+      db.execute('INSERT INTO playlists(name) VALUES(?)', [name]);
+      id = db.lastInsertRowId;
+      insertTracks(id, ordered);
+    });
+    return id;
+  }
+
+  // 名称检查与导入共用，普通创建仍允许空歌单。
+  int saveName(String input, {int? id}) {
+    final name = validatedName(input, id: id);
     if (id == null) {
       db.execute('INSERT INTO playlists(name) VALUES(?)', [name]);
       id = db.lastInsertRowId;
@@ -120,16 +140,21 @@ class Collections {
     final ordered = tracks.toSet();
     commit(() {
       db.execute('DELETE FROM playlist_items WHERE playlist_id=?', [id]);
-      final insert = db.prepare('INSERT INTO playlist_items VALUES(?,?,?)');
-      try {
-        int position = 0;
-        for (final track in ordered) {
-          insert.execute([id, track, position++]);
-        }
-      } finally {
-        insert.dispose();
-      }
+      insertTracks(id, ordered);
     });
+  }
+
+  // 在外部事务内按首次出现顺序写成员，失败由上层统一回滚。
+  void insertTracks(int id, Set<int> ordered) {
+    final insert = db.prepare('INSERT INTO playlist_items VALUES(?,?,?)');
+    try {
+      int position = 0;
+      for (final track in ordered) {
+        insert.execute([id, track, position++]);
+      }
+    } finally {
+      insert.dispose();
+    }
   }
 
   // 只重排仍然在线的成员，离线曲目保留原来的槽位。

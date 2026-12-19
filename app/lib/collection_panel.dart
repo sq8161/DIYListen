@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'collections.dart';
 import 'library_model.dart';
 import 'report_panel.dart';
+import 'playlist_dialog.dart';
 
 // 输入框内提示重名或非法名称，避免保存失败后丢失用户输入。
 Future<int?> namePlaylist(
@@ -116,6 +117,11 @@ Future<void> managePlaylist(
     await namePlaylist(context, model, list: list);
     return;
   }
+  if (action == 'export') {
+    await saveSongList(context, model, list);
+    return;
+  }
+  if (action != 'remove') return;
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -337,6 +343,18 @@ List<Widget> personalNavigation(
             ),
           ),
           IconButton(
+            tooltip: '导入歌单（M3U或M3U8）',
+            color: accent,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.playlist_add_rounded, size: 19),
+            onPressed: () async {
+              final id = await importSongList(context, model);
+              if (context.mounted && id != null)
+                select(CollectionView.playlist, id: id);
+            },
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
             tooltip: '新建歌单',
             color: accent,
             icon: const Icon(Icons.add, size: 20),
@@ -363,6 +381,7 @@ List<Widget> personalNavigation(
               managePlaylist(context, model, list, action, search),
           itemBuilder: (_) => const [
             PopupMenuItem(value: 'rename', child: Text('重命名')),
+            PopupMenuItem(value: 'export', child: Text('导出歌单（M3U8）')),
             PopupMenuItem(value: 'remove', child: Text('移除歌单')),
           ],
         ),

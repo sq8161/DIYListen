@@ -14,6 +14,8 @@ import 'track_editor.dart';
 import 'lyric_studio.dart';
 import 'resource_center.dart';
 import 'cover_search.dart';
+import 'smart_editor.dart';
+import 'smart_library.dart';
 
 class LibraryTable extends StatefulWidget {
   final LibraryModel model;
@@ -52,6 +54,38 @@ class _LibraryTableState extends State<LibraryTable> {
     final song = start ?? tracks.first;
     model.queue.replace(tracks.map(LibraryModel.idOf), song.id);
     model.play(song);
+  }
+
+  // 编辑时先移除原有临时条件，避免放宽条件后预览仍被旧规则截断。
+  Future<void> editFilter() async {
+    final songs = model.filteredSongs(ignoreTemporary: true);
+    final current = group == null
+        ? songs
+        : groupTracks(songs, view)[group] ?? <Track>[];
+    final result = await showDialog<SmartLibrary>(
+      context: context,
+      builder: (_) => SmartEditor(
+        initial: model.temporaryFilter,
+        tracks: model.libraryTracks,
+        currentTracks: current,
+        contextData: model.ruleContext,
+        libraries: model.custom,
+      ),
+    );
+    if (!mounted || result == null) return;
+    try {
+      if (result.name.isNotEmpty) {
+        model.commitRule(result);
+        widget.search.clear();
+      } else {
+        model.applyFilter(result.criteria.isEmpty ? null : result);
+      }
+      selected.clear();
+      anchor = null;
+      if (vertical.hasClients) vertical.jumpTo(0);
+    } catch (error) {
+      model.showError(error);
+    }
   }
 
   // 列表与两种封面墙共享工具条，窄窗口仍为曲目数量保留空间。
@@ -725,6 +759,16 @@ class _LibraryTableState extends State<LibraryTable> {
                 ),
               ),
               IconButton(
+                tooltip: '高级筛选',
+                isSelected: model.temporaryFilter != null,
+                selectedIcon: Badge(
+                  label: Text('${model.temporaryFilter?.criteria.length ?? 0}'),
+                  child: const Icon(Icons.filter_alt),
+                ),
+                icon: const Icon(Icons.filter_alt_outlined),
+                onPressed: model.catalog == null ? null : editFilter,
+              ),
+              IconButton(
                 tooltip: '定位正在播放',
                 onPressed: model.current == null ? null : locate,
                 icon: const Icon(Icons.my_location_outlined),
@@ -756,6 +800,33 @@ class _LibraryTableState extends State<LibraryTable> {
           ),
           const SizedBox(height: 10),
           viewBar(wall ? groups.length : tracks.length),
+          if (model.temporaryFilter case final rule?)
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      alignment: Alignment.centerLeft,
+                    ),
+                    onPressed: editFilter,
+                    child: Text(
+                      '${rule.matchAll ? "全部" : "任一"} · ${rule.criteria.map((r) => r.field.label + r.comparison.label + (r.comparison.unary
+                              ? ""
+                              : r.field.flag
+                              ? (r.value == "yes" ? "是" : "否")
+                              : r.value)).join("、")}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '清除筛选',
+                  onPressed: () => model.applyFilter(null),
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                ),
+              ],
+            ),
           const SizedBox(height: 4),
           Row(
             children: [

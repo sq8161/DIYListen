@@ -962,7 +962,8 @@ class _ListenAppState extends State<ListenApp> {
       context: context,
       builder: (_) => SmartEditor(
         initial: library,
-        tracks: model.catalog!.tracks,
+        tracks: model.libraryTracks,
+        contextData: model.ruleContext,
         libraries: model.custom,
       ),
     );
@@ -1010,7 +1011,10 @@ class _ListenAppState extends State<ListenApp> {
     List<Track> tracks,
   ) {
     final active = model.selectedRule == rule.id;
-    final count = tracks.where(rule.matches).length;
+    final contextData = model.ruleContext;
+    final count = tracks
+        .where((song) => rule.matches(song, contextData))
+        .length;
     return Material(
       color: active ? const Color(0x2051d5aa) : Colors.transparent,
       borderRadius: BorderRadius.circular(9),
