@@ -1,4 +1,5 @@
 // 文件名：library_model.dart。功能：维护媒体库索引、播放顺序和可编辑信息。用途：分离Windows界面、文件监控及播放器生命周期。
+import 'project_storage.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/painting.dart';
@@ -26,29 +27,12 @@ import 'playback_store.dart';
 import 'playback_journal.dart';
 import 'playback_tools.dart';
 
-// 从启动参数、可执行文件或开发目录向上定位同一个音乐项目，不递归搜索其他磁盘。
-String findRoot(List<String> args) {
-  if (args.isNotEmpty) return path.absolute(args.first);
-  for (final origin in [
-    File(Platform.resolvedExecutable).parent,
-    Directory.current,
-  ]) {
-    var folder = origin;
-    for (int level = 0; level < 10; level++) {
-      if (Directory(path.join(folder.path, 'music')).existsSync() &&
-          Directory(path.join(folder.path, 'cover')).existsSync() &&
-          Directory(path.join(folder.path, 'lyric')).existsSync())
-        return folder.path;
-      if (folder.parent.path == folder.path) break;
-      folder = folder.parent;
-    }
-  }
-  return Directory.current.path;
-}
+import 'playback_backend.dart';
 
 class LibraryModel extends ChangeNotifier {
   final String root;
-  Player player = Player();
+  final PlaybackBackend backend;
+  Player player;
   final _positions = StreamController<Duration>.broadcast();
   final _playing = StreamController<bool>.broadcast();
   // 常驻桌面组件只订阅稳定的播放时钟，不持有某一台会被替换的播放器。
@@ -417,12 +401,17 @@ class LibraryModel extends ChangeNotifier {
   final Map<int, Track> recentEdits = {};
   final Map<String, int> coverVersions = {};
   // 播放器只由窗口创建一次，监控刷新不更换正在播放的资源。
-  LibraryModel(this.root, {String? libraryPath}) {
+  LibraryModel(
+    this.root, {
+    String? libraryPath,
+    this.backend = const PlaybackBackend(),
+  }) : player = backend.createPlayer() {
     audio = AudioEngine(
       player,
       root,
       showError,
       prepareNext,
+      backend: backend,
       libraryPath: libraryPath,
     );
     monitor = LibraryMonitor(root, accept, showError);
@@ -521,7 +510,7 @@ class LibraryModel extends ChangeNotifier {
       await ResizeImage.resizeIfNeeded(
         size,
         null,
-        FileImage(File(path.join(root, file))),
+        FileImage(File(resourcePath(root, file))),
       ).evict();
     }
   }
@@ -805,7 +794,7 @@ class LibraryModel extends ChangeNotifier {
     final file = current?.lyric(catalog!.lyrics).file;
     if (file == null) return;
     try {
-      lines = parseLrc(File(path.join(root, file)).readAsStringSync());
+      lines = parseLrc(File(resourcePath(root, file)).readAsStringSync());
     } catch (error) {
       notice = '歌词读取失败：$error';
     }
@@ -868,7 +857,7 @@ class LibraryModel extends ChangeNotifier {
     final id = nextForPlayback;
     final song = id == null ? null : find(id);
     if (song == null || song.id == current?.id) return;
-    final filename = path.join(root, song.file);
+    final filename = resourcePath(root, song.file);
     if (mix.target != id || mix.file != filename) {
       unawaited(
         mix.preload(
@@ -991,9 +980,6 @@ class LibraryModel extends ChangeNotifier {
               ? nextForPlayback
               : null;
           final song = id == null ? null : find(id);
-          final uri = song == null
-              ? null
-              : Uri.file(path.join(root, song.file)).toString();
           if (prepared != null) {
             if (preparedId == id && prepared!.extras?['file'] == song?.file)
               return;
@@ -1003,17 +989,16 @@ class LibraryModel extends ChangeNotifier {
           if (closed ||
               ticket != request ||
               writing ||
-              uri == null ||
               song == null ||
               player.state.duration <= Duration.zero ||
               player.state.completed ||
               finished)
             return;
           preparedId = song.id;
-          prepared = Media(
-            uri,
+          prepared = backend.source(
+            resourcePath(root, song.file),
             start: Duration.zero,
-            extras: {'file': song.file},
+            key: song.file,
           );
           await player.add(prepared!);
         })
@@ -1104,8 +1089,8 @@ class LibraryModel extends ChangeNotifier {
       await audio.output();
       if (ticket != request || closed) return;
       await player.open(
-        Media(
-          Uri.file(path.join(root, track.file)).toString(),
+        backend.source(
+          resourcePath(root, track.file),
           start: Duration(milliseconds: round.positionMs),
         ),
         play: autoplay,
@@ -1371,7 +1356,7 @@ class LibraryModel extends ChangeNotifier {
           (image
               ? song.manualCover != original.manualCover
               : song.manualLyric != original.manualLyric) ||
-          !File(path.join(root, song.file)).existsSync()) {
+          !File(resourcePath(root, song.file)).existsSync()) {
         throw StateError('歌曲或绑定已变化，请重新打开资源编辑器');
       }
       final relative = saveResourceCopy(root, song, contents, image);

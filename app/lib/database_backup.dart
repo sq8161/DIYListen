@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart';
 import 'library_store.dart';
+import 'project_storage.dart';
 
 class DatabaseBackups {
   final String root;
@@ -81,7 +82,7 @@ class DatabaseBackups {
     partial.createSync(exclusive: true);
     try {
       db.execute('VACUUM INTO ?', [partial.path]);
-      final snapshot = sqlite3.open(partial.path, mode: OpenMode.readOnly);
+      final snapshot = openDatabaseFile(partial.path, readOnly: true);
       try {
         if (snapshot.userVersion != db.userVersion ||
             snapshot.select('PRAGMA integrity_check').single.values.first !=
@@ -139,24 +140,7 @@ class DatabaseBackups {
         db.select('PRAGMA snapshot.foreign_key_check').isNotEmpty) {
       throw StateError('备份数据不完整');
     }
-    for (final row in db.select('SELECT file,kind FROM snapshot.media')) {
-      final relative = row['file'] as String;
-      if (!supported(relative) || path.split(relative).first != row['kind']) {
-        throw StateError('备份含有异常媒体路径');
-      }
-    }
-    for (final row in db.select(
-      'SELECT cover,lyric FROM snapshot.preferences',
-    )) {
-      for (final kind in ['cover', 'lyric']) {
-        final file = row[kind] as String?;
-        if (file != null &&
-            file.isNotEmpty &&
-            (!supported(file) || path.split(file).first != kind)) {
-          throw StateError('备份含有异常绑定路径');
-        }
-      }
-    }
+    // 路径在恢复事务中随平台转换统一校验，任何无效记录都会回滚整次恢复。
     return expected;
   }
 
@@ -180,6 +164,7 @@ class DatabaseBackups {
             db.execute('DELETE FROM main.sqlite_sequence');
           db.execute('INSERT INTO main.$table SELECT * FROM snapshot.$table');
         }
+        adaptProjectPaths(db, restoring: true);
         db.execute('COMMIT');
       } catch (_) {
         db.execute('ROLLBACK');

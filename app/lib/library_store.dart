@@ -1,10 +1,10 @@
 // 文件名：library_store.dart。功能：管理项目SQLite索引、用户修正和智能库。用途：让重启和实时更新共享持久化结果。
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as path;
-import 'package:sqlite3/open.dart';
+import 'project_storage.dart';
+export 'project_storage.dart' show windowsSqlite, supported;
 import 'package:sqlite3/sqlite3.dart';
 import 'catalog.dart';
 import 'collections.dart';
@@ -14,24 +14,15 @@ import 'lyric_settings.dart';
 import 'table_settings.dart';
 import 'smart_library.dart';
 
-// Windows只加载系统目录的SQLite运行库，避免从音乐项目中查找可执行组件。
-DynamicLibrary windowsSqlite() => DynamicLibrary.open(
-  path.join(Platform.environment['SystemRoot']!, 'System32', 'winsqlite3.dll'),
-);
-
 class LibraryStore {
   final Database db;
   // 每个工作隔离区独立打开连接，不跨线程传递原生指针。
   LibraryStore._(this.db);
   // 初始化数据表和用户配置。事务失败时原JSON保留，可在修复后重新打开。
   factory LibraryStore(String root) {
-    if (Platform.isWindows)
-      open.overrideFor(OperatingSystem.windows, windowsSqlite);
-    final db = sqlite3.open(path.join(root, 'DIYListen.sqlite3'));
+    final db = openDatabaseFile(path.join(root, 'DIYListen.sqlite3'));
     final store = LibraryStore._(db);
     try {
-      db.execute('PRAGMA busy_timeout=5000');
-      db.execute('PRAGMA foreign_keys=ON');
       final version = db.userVersion;
       if (version > 6) throw StateError('当前媒体库需要更高版本的DIYListen');
       if (version == 0) store.createSchema(root);
@@ -40,6 +31,7 @@ class LibraryStore {
       if (db.userVersion == 3) migrateManagement(db);
       if (db.userVersion == 4) migrateCollections(db);
       if (db.userVersion == 5) migrateJournal(db);
+      adaptProjectPaths(db);
       return store;
     } catch (_) {
       db.dispose();
@@ -104,8 +96,11 @@ class LibraryStore {
           row['id'],
           for (final field in ['title', 'artist', 'album'])
             saved[field] == row[field] ? null : saved[field],
-          saved['cover'],
-          saved['lyric'],
+          for (final kind in ['cover', 'lyric'])
+            if (saved[kind] == null || saved[kind] == '')
+              saved[kind]
+            else
+              projectKey(saved[kind], kind),
           saved['rating'] ?? 0,
         ],
       );
@@ -300,6 +295,7 @@ class ScanResult {
   final Catalog catalog;
   final int checked, tagReads, added, removed, renamed;
   final Set<String> changed;
+  final folders = <String>{};
   // 计数来自实际执行的读取和事务，供状态提示与回归测试核实增量效果。
   ScanResult(
     this.catalog,
@@ -309,18 +305,21 @@ class ScanResult {
     this.removed,
     this.renamed,
     this.changed,
-  );
-}
-
-// 拒绝越界路径、未知格式、软链接及链接指向的子目录。
-bool supported(String relative) {
-  final segments = path.split(relative);
-  return segments.length > 1 &&
-      !segments.contains('..') &&
-      (formats[segments.first]?.contains(
-            path.extension(relative).toLowerCase(),
-          ) ??
-          false);
+  ) {
+    // 在扫描隔离区生成父目录集合，避免大曲库在界面线程重复拆分路径。
+    for (final source in [
+      catalog.tracks.map((song) => song.file),
+      catalog.lyrics.files,
+      catalog.covers.files,
+    ]) {
+      for (final file in source) {
+        var folder = path.dirname(file);
+        while (folder != '.' && folders.add(folder)) {
+          folder = path.dirname(folder);
+        }
+      }
+    }
+  }
 }
 
 // 核对三个目录是否可用，暂时离线不应被解释成删除所有歌曲。
@@ -342,30 +341,47 @@ Set<String> enumerate(ScanRequest request) {
   }
   for (final relative in request.targets) {
     if (!supported(relative)) continue;
-    var full = request.root;
-    var linked = false;
-    for (final component in path.split(relative)) {
-      full = path.join(full, component);
-      if (FileSystemEntity.isLinkSync(full)) {
-        linked = true;
-        break;
-      }
-    }
-    if (!linked && File(full).existsSync()) result.add(relative);
+    final file = localResource(request.root, relative);
+    if (file != null && file.existsSync()) result.add(relative);
   }
   return result;
 }
 
+// 首次启动、手动刷新和显式写回始终需要完整快照，包括空曲库。
+Future<ScanResult> scanIndex(ScanRequest request) async =>
+    (await _scan(request, forceSnapshot: true))!;
+
+// 监控核对仅在内容变化时返回快照，避免空通知重建资源索引并重置歌词。
+Future<ScanResult?> scanChanges(ScanRequest request) =>
+    _scan(request, forceSnapshot: false);
+
+// 小批通知通过唯一文件索引查找，分块保证不超过旧版SQLite的绑定参数上限。
+Iterable<Row> _previousRows(Database db, Set<String> targets) sync* {
+  const query =
+      'SELECT m.*,d.track_id AS details_id FROM media m LEFT JOIN song_details d ON m.id=d.track_id';
+  if (targets.isEmpty) {
+    yield* db.select(query);
+    return;
+  }
+  final names = targets.toList();
+  for (int start = 0; start < names.length; start += 500) {
+    final batch = names.sublist(start, (start + 500).clamp(0, names.length));
+    final slots = List.filled(batch.length, '?').join(',');
+    yield* db.select('$query WHERE m.file IN ($slots)', batch);
+  }
+}
+
 // 在后台完成文件读取，只有最终短事务会持有写锁。以完整内容摘要确认唯一改名，避免同名误继承。
-Future<ScanResult> scanIndex(ScanRequest request) async {
+Future<ScanResult?> _scan(
+  ScanRequest request, {
+  required bool forceSnapshot,
+}) async {
   final store = LibraryStore(request.root);
   final db = store.db;
   try {
     final files = enumerate(request);
     final previous = {
-      for (final row in db.select(
-        'SELECT m.*,d.track_id AS details_id FROM media m LEFT JOIN song_details d ON m.id=d.track_id',
-      ))
+      for (final row in _previousRows(db, request.targets))
         row['file'] as String: row,
     };
     final missing = <String>{
@@ -433,11 +449,28 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
         warnings.firstOrNull,
       ];
     }
-    // 只匹配唯一且已消失的旧文件，保留重复副本各自的标识。分批到达的移动事件也能恢复。
-    final candidates = <String, List<String>>{};
+    if (!forceSnapshot && changed.isEmpty) return null;
+    // 同批移动先从旧快照识别。增量查询不含其他离线记录，新增文件才按类型和摘要补查。
+    final candidates = <(String, String), Set<String>>{};
     for (final old in previous.values) {
       if (old['present'] == 0 || missing.contains(old['file'])) {
-        (candidates[old['digest']] ??= []).add(old['file']);
+        final key = (old['kind'] as String, old['digest'] as String);
+        (candidates[key] ??= {}).add(old['file']);
+      }
+    }
+    if (request.targets.isNotEmpty) {
+      for (final entry in writes.entries) {
+        if (previous.containsKey(entry.key)) continue;
+        final kind = entry.value.first as String,
+            digest = entry.value[3] as String;
+        if (incoming[digest] != 1) continue;
+        final matches = candidates[(kind, digest)] ??= {};
+        for (final row in db.select(
+          'SELECT file FROM media WHERE kind=? AND digest=? AND present=0 LIMIT 2',
+          [kind, digest],
+        )) {
+          matches.add(row['file']);
+        }
       }
     }
     if (changed.isNotEmpty) {
@@ -446,13 +479,13 @@ Future<ScanResult> scanIndex(ScanRequest request) async {
         for (final entry in writes.entries) {
           final relative = entry.key, values = entry.value;
           final digest = values[3] as String;
-          final matches = candidates[digest] ?? [];
+          final matches =
+              candidates[(values.first, digest)] ?? const <String>{};
           final old = previous[relative];
           final from = matches.length == 1 ? matches.first : null;
           if (old == null &&
               from != null &&
               incoming[digest] == 1 &&
-              previous[from]!['kind'] == values.first &&
               !files.contains(from)) {
             missing.remove(from);
             db.execute('UPDATE media SET file=? WHERE file=?', [

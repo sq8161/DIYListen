@@ -1,7 +1,7 @@
 // 文件名：desktop_settings.dart。功能：管理项目外观、窗口位置和全局快捷键。用途：让曲库与播放页共享偏好，并隔离Windows原生调用。
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'playback_backend.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -138,7 +138,7 @@ enum WindowMode { normal, fullscreen, mini }
 class DesktopController extends ChangeNotifier {
   final LibraryModel model;
   final LyricController lyrics;
-  static const channel = MethodChannel('diylisten/desktop');
+  static const channel = DesktopHost.controls;
   DesktopSettings settings = DesktopSettings();
   Uint8List? wallpaper;
   List<int> conflicts = [];
@@ -151,7 +151,7 @@ class DesktopController extends ChangeNotifier {
 
   // 合并重复的曲库通知，只有元数据或播放状态改变时才更新系统面板。
   Future<void> publishMedia() async {
-    if (!loaded || closed || !Platform.isWindows) return;
+    if (!loaded || closed || !DesktopHost.available) return;
     final track = model.current;
     final update = (
       settings.mediaControls,
@@ -188,7 +188,7 @@ class DesktopController extends ChangeNotifier {
 
   // 图标必须先添加成功，才能把关闭按钮改成隐藏窗口。
   Future<void> setTray(bool enabled) async {
-    if (!Platform.isWindows || closed) return;
+    if (!DesktopHost.available || closed) return;
     try {
       if (await channel.invokeMethod<bool>('tray', [enabled ? 1 : 0]) != true) {
         throw StateError('通知区域不可用');
@@ -208,7 +208,7 @@ class DesktopController extends ChangeNotifier {
 
   // 等待宿主完成尺寸切换再确认模式，快速重复点击不会覆盖普通窗口布局。
   Future<void> setMode(WindowMode next) async {
-    if (!Platform.isWindows || closed || switching || next == mode) return;
+    if (!DesktopHost.available || closed || switching || next == mode) return;
     switching = true;
     try {
       if (await channel.invokeMethod<bool>('mode', [
@@ -229,7 +229,11 @@ class DesktopController extends ChangeNotifier {
 
   // 仅在迷你状态修改原生置顶属性，成功后记住该项目的偏好。
   Future<void> togglePin() async {
-    if (closed || switching || mode != WindowMode.mini) return;
+    if (!DesktopHost.available ||
+        closed ||
+        switching ||
+        mode != WindowMode.mini)
+      return;
     final next = !settings.miniPinned;
     try {
       if (await channel.invokeMethod<bool>('pin', [next ? 1 : 0]) != true)
@@ -245,7 +249,7 @@ class DesktopController extends ChangeNotifier {
   // 监听首次成功建库，之后切换智能库无需重新注册系统快捷键。
   DesktopController(this.model, this.lyrics) {
     model.addListener(load);
-    if (Platform.isWindows) channel.setMethodCallHandler(handleKey);
+    if (DesktopHost.available) channel.setMethodCallHandler(handleKey);
   }
 
   // 启动时按项目恢复窗口，不在每次更新封面或评分时移动主窗口。
@@ -261,7 +265,7 @@ class DesktopController extends ChangeNotifier {
     if (wallpaper == null && settings.look.mode == BackgroundMode.picture) {
       settings.look.mode = BackgroundMode.gradient;
     }
-    if (!Platform.isWindows) return;
+    if (!DesktopHost.available) return;
     playback = model.playingEvents.listen((_) => publishMedia());
     unawaited(publishMedia());
     unawaited(setTray(settings.closeToTray));
@@ -278,7 +282,7 @@ class DesktopController extends ChangeNotifier {
   // 只有最新分组的冲突结果可以更新设置页，防止快速切换时显示旧提示。
   Future<void> register() async {
     final ticket = ++revision;
-    if (!Platform.isWindows) return;
+    if (!DesktopHost.available) return;
     try {
       final failed = await channel.invokeListMethod<int>('keys', [
         settings.group,
@@ -341,7 +345,8 @@ class DesktopController extends ChangeNotifier {
 
   // 正常退出或创建快照时获取最新位置，拖动窗口期间不反复访问数据库。
   Future<void> capture() async {
-    if (!loaded || closed || !Platform.isWindows || !settings.remember) return;
+    if (!loaded || closed || !DesktopHost.available || !settings.remember)
+      return;
     try {
       final rect = await channel.invokeListMethod<int>('placement');
       if (!closed && !model.restoring && rect != null && rect.length == 5) {
@@ -400,7 +405,7 @@ class DesktopController extends ChangeNotifier {
     closed = true;
     model.removeListener(load);
     playback?.cancel();
-    if (Platform.isWindows) {
+    if (DesktopHost.available) {
       channel.setMethodCallHandler(null);
       unawaited(channel.invokeMethod<void>('keys', [0]).catchError((_) {}));
     }

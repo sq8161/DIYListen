@@ -1,10 +1,10 @@
 // 文件名：spectrum.dart。功能：分析当前音频的短时频谱。用途：在曲库、播放页与小窗共享按播放时间定位的频带数据。
+import 'project_storage.dart';
 import 'dart:async';
 import 'dart:typed_data' show Int16List;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as path;
 import 'library_model.dart';
 import 'loudness.dart';
 
@@ -242,7 +242,7 @@ class _SpectrumState extends State<MusicSpectrum> with WidgetsBindingObserver {
     songKey = key;
     final request = (
       library: model.audio.library,
-      file: path.join(model.root, song.file),
+      file: resourcePath(model.root, song.file),
       durationMs: state.duration.inMilliseconds,
     );
     final bytes = model.opening

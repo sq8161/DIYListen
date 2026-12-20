@@ -12,9 +12,11 @@ class LibraryMonitor {
   final void Function(Object) onFailure;
   final Map<String, StreamSubscription<FileSystemEvent>> streams = {};
   final Set<String> pending = {};
-  final Set<String> knownFolders = {};
+  Set<String> knownFolders = {};
   Timer? quiet, deadline, periodic;
   bool closed = false, busy = false, reconcile = false;
+  // 首次扫描和失败重试必须交付快照，即使前一次后台事务已经提交。
+  bool _forceSnapshot = true;
   // 写回期间保留文件通知，待整批提交后再统一核对。
   bool suspended = false;
   int failures = 0;
@@ -28,11 +30,14 @@ class LibraryMonitor {
 
   // 低频兜底只核对文件状态；未变化的音频不解码也不重算摘要。
   void check(Timer timer) {
-    unawaited(refresh());
+    reconcile = true;
+    unawaited(flush());
   }
 
   // 根目录被移除后保留旧索引，重新出现时恢复监控。
   void connect() {
+    // 没有目录事件的宿主继续使用定期核对和显式刷新。
+    if (!FileSystemEntity.isWatchSupported) return;
     for (final folder in formats.keys) {
       final directory = Directory(path.join(root, folder));
       if (streams.containsKey(folder) ||
@@ -93,6 +98,7 @@ class LibraryMonitor {
 
   // 手动刷新和定期核对均使用已有的SQLite缓存。
   Future<void> refresh() {
+    _forceSnapshot = true;
     reconcile = true;
     return flush();
   }
@@ -105,25 +111,25 @@ class LibraryMonitor {
     deadline?.cancel();
     deadline = null;
     final targets = reconcile ? <String>{} : Set<String>.of(pending);
+    final forceSnapshot = _forceSnapshot;
+    _forceSnapshot = false;
     reconcile = false;
     pending.clear();
     connect();
     try {
-      final result = await compute(scanIndex, (root: root, targets: targets));
-      knownFolders.clear();
-      for (final file in [
-        for (final track in result.catalog.tracks) track.file,
-        ...result.catalog.lyrics.files,
-        ...result.catalog.covers.files,
-      ]) {
-        var folder = path.dirname(file);
-        while (folder != '.' && knownFolders.add(folder)) {
-          folder = path.dirname(folder);
-        }
+      final request = (root: root, targets: targets);
+      final result = forceSnapshot
+          ? await compute(scanIndex, request)
+          : await compute(scanChanges, request);
+      if (result == null || closed) {
+        failures = 0;
+        return;
       }
+      knownFolders = result.folders;
       if (!closed) await onUpdate(result);
       failures = 0;
     } catch (error) {
+      _forceSnapshot = true;
       failures++;
       if (failures <= 3) {
         reconcile = true;

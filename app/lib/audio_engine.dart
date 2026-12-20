@@ -1,13 +1,11 @@
 // 文件名：audio_engine.dart。功能：管理均衡器、倍速、标准化、淡入淡出和输出设备。用途：为同一播放器提供持久化、可撤销的音频设置。
+import 'project_storage.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart'
-    show AudioDevice, NativePlayer, Player;
-import 'package:path/path.dart' as path;
+import 'playback_backend.dart';
+import 'package:media_kit/media_kit.dart' show AudioDevice, Player;
 import 'package:sqlite3/sqlite3.dart';
 import 'catalog.dart';
 import 'crossfade.dart';
@@ -211,6 +209,7 @@ class AudioEngine extends ChangeNotifier {
   final String root;
   final void Function(Object) onError;
   final VoidCallback onTransition;
+  final PlaybackBackend backend;
   final String library;
   AudioSettings settings = AudioSettings();
   Database? db;
@@ -231,13 +230,10 @@ class AudioEngine extends ChangeNotifier {
     this.root,
     this.onError,
     this.onTransition, {
+    required this.backend,
     String? libraryPath,
-  }) : library =
-           libraryPath ??
-           path.join(
-             File(Platform.resolvedExecutable).parent.path,
-             'libmpv-2.dll',
-           ) {
+  }) : library = libraryPath ?? backend.analysisLibrary,
+       overlap = Crossfade(backend) {
     deviceStream = player.stream.audioDevices.listen(devicesChanged);
   }
 
@@ -302,7 +298,6 @@ class AudioEngine extends ChangeNotifier {
 
   // 前后两台解码器使用相同的设备、滤镜和响度策略，避免交接时出现短暂的原声或错误设备。
   Future<void> configure(Player target, {bool standby = false}) async {
-    final native = target.platform as NativePlayer;
     final device =
         devices.where((item) => item.name == settings.device).firstOrNull ??
         AudioDevice.auto();
@@ -314,21 +309,27 @@ class AudioEngine extends ChangeNotifier {
     if (target.state.rate != settings.rate) await target.setRate(settings.rate);
     // media_kit保留真实内容速度，mpv在变调时用重采样改变音高，scaletempo补偿时长。
     final shifted = settings.semitones != 0;
-    await native.setProperty('audio-pitch-correction', shifted ? 'no' : 'yes');
-    await native.setProperty(
+    await backend.write(
+      target,
+      'audio-pitch-correction',
+      shifted ? 'no' : 'yes',
+    );
+    await backend.write(
+      target,
       'speed',
       (shifted ? settings.pitchRatio : settings.rate).toStringAsFixed(8),
     );
-    await native.setProperty(
+    await backend.write(
+      target,
       'gapless-audio',
       settings.mode == TransitionMode.gapless ? 'yes' : 'no',
     );
-    await native.setProperty('replaygain-clip', 'no');
-    await native.setProperty('replaygain', settings.replay.option);
+    await backend.write(target, 'replaygain-clip', 'no');
+    await backend.write(target, 'replaygain', settings.replay.option);
     final chain = settings.filters;
     if (standby || chain != appliedFilters) {
-      await native.setProperty('af', chain);
-      final effective = await native.getProperty('af');
+      await backend.write(target, 'af', chain);
+      final effective = await backend.read(target, 'af');
       for (final node in ['equalizer', 'scaletempo', 'mono']) {
         if (chain.contains(node) && !effective.contains(node))
           throw StateError('解码器未启用音频滤镜：$node');
@@ -357,7 +358,6 @@ class AudioEngine extends ChangeNotifier {
   String outputInfo = '', replayInfo = '', balanceInfo = '';
   bool _balanceApplied = false;
   Timer? _diagnosticTimer;
-  static const _desktop = MethodChannel('diylisten/desktop');
 
   // 播放器真正连接设备后才读取协商格式，不能用文件标签冒充实际输出。
   void refreshOutput() {
@@ -372,7 +372,6 @@ class AudioEngine extends ChangeNotifier {
     final selected = song;
     final ticket = version;
     try {
-      final native = active.platform as NativePlayer;
       final values = await Future.wait([
         for (final key in [
           'current-ao',
@@ -382,7 +381,7 @@ class AudioEngine extends ChangeNotifier {
           'current-tracks/audio/replaygain-track-gain',
           'current-tracks/audio/replaygain-album-gain',
         ])
-          native.getProperty(key),
+          backend.read(active, key),
       ]);
       if (closed || active != player || selected != song || version != ticket)
         return;
@@ -405,10 +404,11 @@ class AudioEngine extends ChangeNotifier {
           ? '未读取到增益标签，缺失时保持原音量'
           : '标签增益 ${tag.toStringAsFixed(2)}dB · 启用峰值保护';
       balanceInfo = '';
-      if (Platform.isWindows && (settings.balance != 0 || _balanceApplied)) {
+      if (!backend.supportsBalance && settings.balance != 0) {
+        balanceInfo = '当前输出环境不支持声道平衡';
+      } else if (settings.balance != 0 || _balanceApplied) {
         final value = settings.balance;
-        final applied =
-            await _desktop.invokeMethod<bool>('audioBalance', [value]) ?? false;
+        final applied = await backend.balance(value);
         if (closed) return;
         _balanceApplied = applied && value != 0;
         if (!applied) balanceInfo = '尚未找到可调节的双声道会话，播放后将重试';
@@ -421,7 +421,7 @@ class AudioEngine extends ChangeNotifier {
   }
 
   // 第二台播放器仅在临近曲尾时创建，预载失败不影响主曲目。
-  final overlap = Crossfade();
+  final Crossfade overlap;
   // 交换解码器的所有权，旧实例只负责输出尾音，不能再触发新曲目的播放事件。
   void adopt(Player incoming, int durationMs) {
     final previous = player;
@@ -517,7 +517,7 @@ class AudioEngine extends ChangeNotifier {
         try {
           final value = await compute(analyzeSong, (
             library: library,
-            file: path.join(root, track.file),
+            file: resourcePath(root, track.file),
             durationMs: int.tryParse(track.raw['duration'] ?? '') ?? 0,
           ));
           if (closed) return;

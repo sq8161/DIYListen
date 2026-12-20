@@ -1,13 +1,17 @@
 // 文件名：crossfade.dart。功能：管理第二台解码器和交叉淡化时钟。用途：让相邻歌曲真实重叠，取消后及时释放音频文件。
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:media_kit/media_kit.dart' show Media, Player;
+import 'package:media_kit/media_kit.dart' show Player;
+import 'playback_backend.dart';
 
 // 时间以实际输出秒数为准，短曲最多重叠一半，给下一次切换留出独立区间。
 int overlapLength(int requested, int duration, double rate) =>
     math.min(requested, (duration / rate / 2).floor());
 
 class Crossfade {
+  final PlaybackBackend backend;
+  // 与主播放槽复用同一后端配置，预载时再申请独立实例。
+  Crossfade(this.backend);
   Player? _waiting, outgoing;
   int? target;
   String? file;
@@ -32,7 +36,7 @@ class Crossfade {
     cancel();
     target = id;
     file = filename;
-    final candidate = Player();
+    final candidate = backend.createPlayer();
     _waiting = candidate;
     try {
       await candidate.setVolume(0);
@@ -40,7 +44,7 @@ class Crossfade {
       await configure(candidate);
       if (_waiting != candidate) return;
       await candidate.open(
-        Media(Uri.file(filename).toString(), start: Duration.zero),
+        backend.source(filename, start: Duration.zero),
         play: false,
       );
       if (_waiting == candidate) _loaded = true;

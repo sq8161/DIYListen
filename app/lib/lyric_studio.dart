@@ -1,4 +1,5 @@
 // 文件名：lyric_studio.dart。功能：检索、试听和编辑歌词时间轴。用途：让缺词歌曲通过同一个草稿完成预览和绑定。
+import 'project_storage.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -8,7 +9,7 @@ import 'resource_search.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart' show Player, Media;
+import 'package:media_kit/media_kit.dart' show Player;
 import 'package:path/path.dart' as path;
 import 'catalog.dart';
 import 'cover_search.dart' show recordTask;
@@ -67,7 +68,7 @@ class _StudioState extends State<LyricStudio> {
   late final title = TextEditingController(text: widget.song.title);
   late final artist = TextEditingController(text: widget.song.artist);
   late final audio = (
-    file: path.join(widget.model.root, widget.song.file),
+    file: resourcePath(widget.model.root, widget.song.file),
     library: widget.model.audio.library,
     durationMs: durationOfSong(widget.song),
   );
@@ -103,7 +104,7 @@ class _StudioState extends State<LyricStudio> {
       try {
         draft.frame = (
           lines: draftLines(
-            File(path.join(widget.model.root, file)).readAsStringSync(),
+            File(resourcePath(widget.model.root, file)).readAsStringSync(),
           ),
           cursor: 0,
           origin: null,
@@ -163,9 +164,9 @@ class _StudioState extends State<LyricStudio> {
         await model.player.pause();
       }
       if (!mounted) return;
-      final player = preview ??= Player();
+      final player = preview ??= model.backend.createPlayer();
       if (positions == null) {
-        await player.open(Media(Uri.file(audio.file).toString()), play: false);
+        await player.open(model.backend.source(audio.file), play: false);
         if (!mounted) return;
         await player.setVolume(model.muted ? 0 : model.volume);
         await player.setRate(speed);

@@ -17,8 +17,8 @@ import 'settings_panel.dart';
 import 'track_editor.dart' show technical;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart' show MediaKit;
-import 'package:path/path.dart' as path;
+import 'playback_backend.dart';
+import 'project_storage.dart';
 
 import 'catalog.dart';
 import 'collections.dart';
@@ -32,7 +32,7 @@ import 'smart_library.dart';
 // 在创建播放器之前初始化原生媒体后端，并定位独立音乐项目。
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
+  const PlaybackBackend().initialize();
   runApp(ListenApp(root: findRoot(args)));
 }
 
@@ -82,7 +82,7 @@ class _ListenAppState extends State<ListenApp> {
     extractColor(
       file == null
           ? artworkBytes(song!)
-          : File(path.join(model.root, file)).readAsBytes(),
+          : File(resourcePath(model.root, file)).readAsBytes(),
     ).then((color) {
       if (mounted && ticket == colorRequest)
         setState(() => artworkSeed = color);
@@ -552,7 +552,7 @@ class _ListenAppState extends State<ListenApp> {
       if (model.dirty) throw StateError('原曲库播放记录尚未保存');
     }
     await desktop.setMode(WindowMode.normal);
-    if (Platform.isWindows)
+    if (DesktopHost.available)
       await LyricController.channel
           .invokeMethod<void>('hide')
           .catchError((_) {});
@@ -909,7 +909,7 @@ class _ListenAppState extends State<ListenApp> {
               : file == null
               ? const DefaultArtwork()
               : Image.file(
-                  File(path.join(model.root, file)),
+                  File(resourcePath(model.root, file)),
                   key: ValueKey((file, model.coverVersions[file])),
                   fit: BoxFit.cover,
                   cacheWidth: size > 80 ? 800 : 100,
@@ -926,7 +926,7 @@ class _ListenAppState extends State<ListenApp> {
       artwork.remove(artwork.keys.first);
     return artwork.putIfAbsent(
       song.digest,
-      () => compute(readArtwork, path.join(model.root, song.file)),
+      () => compute(readArtwork, resourcePath(model.root, song.file)),
     );
   }
 

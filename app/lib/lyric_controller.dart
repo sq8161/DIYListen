@@ -1,6 +1,6 @@
 // 文件名：lyric_controller.dart。功能：同步播放时钟、歌词偏移和桌面图层。用途：保持主窗口与独立悬浮窗口的显示一致。
 import 'dart:async';
-import 'dart:io';
+import 'playback_backend.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'library_model.dart';
@@ -10,7 +10,7 @@ import 'lyrics.dart';
 
 class LyricController extends ChangeNotifier {
   final LibraryModel model;
-  static const channel = MethodChannel('diylisten/desktop_lyrics');
+  static const channel = DesktopHost.lyrics;
   LyricSettings style = LyricSettings();
   LyricStore? store;
   int? songId;
@@ -29,7 +29,7 @@ class LyricController extends ChangeNotifier {
   // 订阅真实播放进度，播放页关闭或主窗口最小化时仍可独立更新桌面。
   LyricController(this.model, {this.openSettings}) {
     model.addListener(sync);
-    if (Platform.isWindows) channel.setMethodCallHandler(handleNative);
+    if (DesktopHost.available) channel.setMethodCallHandler(handleNative);
     subscription = model.positionEvents.listen((_) => render());
   }
 
@@ -226,7 +226,7 @@ class LyricController extends ChangeNotifier {
 
   // 序列号阻止较慢的旧请求在用户关闭歌词后再次显示窗口。
   Future<void> configure() async {
-    if (!Platform.isWindows || disposed) return;
+    if (!DesktopHost.available || disposed) return;
     final ticket = ++revision;
     ready = false;
     try {
@@ -309,7 +309,7 @@ class LyricController extends ChangeNotifier {
     disposed = true;
     model.removeListener(sync);
     subscription.cancel();
-    if (Platform.isWindows) channel.setMethodCallHandler(null);
+    if (DesktopHost.available) channel.setMethodCallHandler(null);
     super.dispose();
   }
 }

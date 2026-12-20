@@ -166,17 +166,21 @@ class _MemoryLibrary extends Fake implements LibraryModel {
 // 使用带空时间行的副歌，验证播放页原始索引与编辑器行号不同也能选对句子。
 Future<void> editSpecificLine(WidgetTester tester) async {
   final folder = Directory.systemTemp.createTempSync('DIYListen-edit-');
-  final file = File(path.join(folder.path, 'song.lrc'));
+  // 沿用正式曲库的相对路径约定，歌词编辑器只读取已登记的资源目录。
+  final relative = path.join('lyric', 'song.lrc');
+  final file = File(path.join(folder.path, relative));
+  file.parent.createSync();
   const source = '[00:01]重复\n[00:02]\n[00:03]重复';
   file.writeAsStringSync(source);
   addTearDown(() {
     file.deleteSync();
+    file.parent.deleteSync();
     folder.deleteSync();
   });
   final model = _MemoryLibrary(folder.path);
-  model.catalog.lyrics.files.add('song.lrc');
+  model.catalog.lyrics.files.add(relative);
   final song = Track('music/song.mp3', '示例', '作者', '')
-    ..manualLyric = 'song.lrc'
+    ..manualLyric = relative
     ..raw = {'duration': '1200001'};
   await tester.pumpWidget(
     MaterialApp(

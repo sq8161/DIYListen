@@ -7,6 +7,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'catalog.dart';
 import 'library_store.dart';
 import 'playback_store.dart';
+import 'project_storage.dart';
+export 'project_storage.dart' show projectPath, checkedFile;
 
 typedef ExportPlan = ({
   String root,
@@ -16,40 +18,6 @@ typedef ExportPlan = ({
   ResourceIndex lyrics,
 });
 typedef ExportResult = ({String folder, int files, int missing});
-
-// 拒绝在受监控目录内嵌套项目，也拒绝符号链接绕回源目录。
-String projectPath(String folder) {
-  final project = Directory(folder).resolveSymbolicLinksSync();
-  for (final name in formats.keys) {
-    final child = path.join(project, name);
-    if (FileSystemEntity.typeSync(child, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      throw StateError('项目缺少有效目录：$name');
-    }
-  }
-  final db = path.join(project, 'DIYListen.sqlite3');
-  if (FileSystemEntity.isLinkSync(db)) throw StateError('不能打开链接数据库');
-  return project;
-}
-
-// 只读取已索引的普通文件，逐级检查目录，防止扫描后资源被换成外部链接。
-File checkedFile(String root, String relative) {
-  if (!supported(relative) ||
-      path.isAbsolute(relative) ||
-      path.normalize(relative) != relative) {
-    throw StateError('无效资源路径：$relative');
-  }
-  var current = root;
-  for (final name in path.split(relative)) {
-    current = path.join(current, name);
-    if (FileSystemEntity.isLinkSync(current))
-      throw StateError('资源不能是链接：$relative');
-  }
-  final file = File(current);
-  if (!path.isWithin(root, file.resolveSymbolicLinksSync()))
-    throw StateError('资源超出曲库目录');
-  return file;
-}
 
 // 在新数据库中按稳定编号筛选记录。只在短事务中读取原库，复制大音频时不占用原库写锁。
 Map<String, String> copyIndex(
