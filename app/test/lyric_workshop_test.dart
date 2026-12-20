@@ -207,12 +207,18 @@ Future<void> editSpecificLine(WidgetTester tester) async {
   await tester.tap(find.text('确定'));
   await tester.pumpAndSettle();
   expect(model.output, isNull);
+  // 保持第二句选中，从工具栏调整整首，第一句也必须一起移动。
+  await tester.tap(find.text('整首同步'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('前移'));
+  await tester.pumpAndSettle();
+  expect(model.output, isNull);
   await tester.tap(find.text('另存并绑定'));
   await tester.pumpAndSettle();
   final saved = parseLrc(model.output!);
   expect(saved.map((line) => (line.start, line.text)), [
-    (1000, '重复'),
-    (3000, '已校正'),
+    (500, '重复'),
+    (2500, '已校正'),
   ]);
   expect(file.readAsStringSync(), source);
 }

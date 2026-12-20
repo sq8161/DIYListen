@@ -14,7 +14,8 @@ void main() {
   test(
     '通过副本验证真实样本及冷、热扫描',
     verifyProject,
-    timeout: const Timeout(Duration(minutes: 3)),
+    // 完整复制、计算摘要和两次扫描共享该时限，避免大曲库复制中途触发清理。
+    timeout: const Timeout(Duration(minutes: 12)),
     skip: !Directory('../music').existsSync(),
   );
 }

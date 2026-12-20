@@ -108,11 +108,11 @@ class LyricController extends ChangeNotifier {
     return timeline!.rows(position - delay, active, fallback: fallback);
   }
 
-  // 用户每次调整100毫秒，立即刷新两处歌词，同时保留音频位置。
+  // 按毫秒保存整首偏移，立即刷新两处歌词，同时保留音频位置。
   void calibrate(int milliseconds) {
     if (songId == null) return;
     try {
-      final value = milliseconds.clamp(-10000, 10000);
+      final value = milliseconds.clamp(-lyricDelayLimit, lyricDelayLimit);
       store!.setDelay(songId!, value);
       delay = value;
       notifyListeners();

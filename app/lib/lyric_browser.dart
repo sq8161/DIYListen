@@ -9,6 +9,7 @@ import 'lyrics.dart';
 
 enum LyricAction {
   editLine,
+  shiftSong,
   studio,
   settings,
   repeatLine,
@@ -149,6 +150,7 @@ class _LyricBrowserState extends State<LyricBrowser> {
       ),
       items: const [
         PopupMenuItem(value: LyricAction.editLine, child: Text('编辑这一句')),
+        PopupMenuItem(value: LyricAction.shiftSong, child: Text('整首歌词同步')),
         PopupMenuItem(value: LyricAction.studio, child: Text('歌词工坊')),
         PopupMenuDivider(),
         PopupMenuItem(value: LyricAction.repeatLine, child: Text('循环这一句')),

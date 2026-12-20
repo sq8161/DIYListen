@@ -1,5 +1,6 @@
 // 文件名：lyric_panel.dart。功能：提供歌词设置、即时预览与逐行跳转。用途：在曲库及播放页共享桌面歌词控制。
 import 'lyric_browser.dart';
+import 'lyric_shift.dart';
 import 'playback_tools.dart';
 import 'lyric_studio.dart';
 import 'package:material_ui/material_ui.dart';
@@ -372,20 +373,20 @@ class LyricPanel extends StatelessWidget {
                     spacing: 6,
                     children: [
                       OutlinedButton(
-                        onPressed: value <= -10000
+                        onPressed: value <= -lyricDelayLimit
                             ? null
                             : () => controller.calibrate(value - 100),
                         child: const Text('提前0.1秒'),
                       ),
                       SizedBox(
-                        width: 76,
+                        width: 110,
                         child: Text(
-                          '${value > 0 ? '+' : ''}${(value / 1000).toStringAsFixed(1)}秒',
+                          offsetLabel(value),
                           textAlign: TextAlign.center,
                         ),
                       ),
                       OutlinedButton(
-                        onPressed: value >= 10000
+                        onPressed: value >= lyricDelayLimit
                             ? null
                             : () => controller.calibrate(value + 100),
                         child: const Text('延后0.1秒'),
@@ -447,13 +448,27 @@ class SyncedLyrics extends StatelessWidget {
             frame: controller.frame,
             style: controller.style,
             delay: controller.delay,
-            onAction: (action, line) {
+            onAction: (action, line) async {
               if (song == null ||
                   request != model.request ||
                   seek != model.seekTicket ||
                   !identical(lines, model.lines))
                 return;
-              if (action == LyricAction.settings) {
+              if (action == LyricAction.shiftSong) {
+                final result = await showLyricShift(
+                  context,
+                  song.title,
+                  current: controller.delay,
+                );
+                // 自然切歌后旧弹窗不能改写下一首歌的校准。
+                if (result != null &&
+                    context.mounted &&
+                    request == model.request &&
+                    song.id == controller.songId &&
+                    identical(lines, model.lines)) {
+                  controller.calibrate(result);
+                }
+              } else if (action == LyricAction.settings) {
                 controller.openSettings?.call();
               } else if (action == LyricAction.editLine ||
                   action == LyricAction.studio) {

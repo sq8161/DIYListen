@@ -45,10 +45,12 @@ List<LyricLine> moveRange(
     final line = lines[i];
     if (line.start < 0) throw const FormatException('请先为选区打轴');
     final moved = shiftLyric(line, line.start + delta);
+    // 部分文件需等试听解码才有时长，未知时长沿用导出校验规则。
     if (moved.start < 0 ||
-        moved.start >= length ||
-        (moved.end ?? 0) > length ||
-        (moved.parts.lastOrNull?.start ?? 0) > length)
+        (length > 0 &&
+            (moved.start >= length ||
+                (moved.end ?? 0) > length ||
+                (moved.parts.lastOrNull?.start ?? 0) > length)))
       throw const FormatException('偏移超出音频范围');
     copy[i] = moved;
   }
@@ -61,6 +63,27 @@ List<LyricLine> moveRange(
               lines[to + 1].start)
     throw const FormatException('偏移与相邻句冲突');
   return copy;
+}
+
+// 整首偏移允许开头若干行早于零秒，另存时使用LRC偏移标签保留精确间距。
+List<LyricLine> shiftSong(List<LyricLine> lines, int delta, int length) {
+  if (lines.isEmpty || lines.any((line) => !line.timed)) {
+    throw const FormatException('请先为整首歌词打轴');
+  }
+  final moved = [
+    for (final line in lines) shiftLyric(line, line.start + delta),
+  ];
+  if (moved.last.start < 0 ||
+      (length > 0 &&
+          moved.any(
+            (line) =>
+                line.start >= length ||
+                (line.end ?? 0) > length ||
+                (line.parts.lastOrNull?.start ?? 0) > length,
+          ))) {
+    throw const FormatException('偏移超出音频范围，请减小时长或在播放页校准');
+  }
+  return moved;
 }
 
 // 用户手动确认或小范围修改只替换选中行。
@@ -109,6 +132,7 @@ class DraftStore {
             [
               for (final part in line.parts) [part.start, part.text],
             ],
+            line.timed,
           ],
       ],
     ]);
@@ -138,6 +162,7 @@ class DraftStore {
           ],
           row[2],
           row[3],
+          row.length > 5 ? row[5] as bool : null,
         ),
     ];
     return (lines: lines, cursor: saved[0] as int, origin: saved[1] as int?);

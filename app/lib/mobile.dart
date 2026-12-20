@@ -9,6 +9,8 @@ import 'catalog.dart';
 import 'collections.dart';
 import 'library_store.dart';
 import 'lyric_settings.dart';
+import 'lyric_shift.dart';
+import 'release_center.dart' show appVersion;
 import 'lyrics.dart';
 import 'playback_store.dart';
 import 'project_storage.dart';
@@ -306,6 +308,21 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     changes.value++;
   }
 
+  // 仅调整手机副本。系统按键在弹窗打开期间切歌时，不把旧值套用到新曲目。
+  Future<void> calibrate(Track song) async {
+    final project = library!;
+    final result = await showLyricShift(context, song.title, current: delay);
+    if (!mounted || result == null || project != library || current != song)
+      return;
+    try {
+      LyricStore(project.store.db).setDelay(song.id, result);
+      delay = result;
+      redraw();
+    } catch (_) {
+      message('歌词同步保存失败，请重试');
+    }
+  }
+
   // 用户点播后拍下浏览顺序，列表后续筛选和导航不会更换队列。
   Future<void> play(List<Track> songs, int index) async {
     try {
@@ -485,7 +502,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   void licenses() => showLicensePage(
     context: context,
     applicationName: 'DIYListen',
-    applicationVersion: '2.0.0',
+    applicationVersion: appVersion,
     applicationLegalese: '© 2026 sq8161 · GPL-3.0-only\nSQLite · Public domain',
   );
 
@@ -755,6 +772,12 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                    if (lines.isNotEmpty)
+                      IconButton(
+                        tooltip: '整首歌词同步',
+                        onPressed: () => calibrate(song),
+                        icon: const Icon(Icons.sync_alt_rounded),
+                      ),
                     IconButton(
                       tooltip: '喜欢',
                       onPressed: () => mark(song),
@@ -879,6 +902,17 @@ class _NowPagesState extends State<_NowPages> {
     resume = Timer(const Duration(seconds: 6), () {
       if (mounted) setState(() => preview = null);
     });
+  }
+
+  // 清除校准前的待跳转行，按新时间轴恢复当前歌词。
+  @override
+  void didUpdateWidget(_NowPages oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.delay != oldWidget.delay) {
+      resume?.cancel();
+      preview = null;
+      last = -2;
+    }
   }
 
   // 销毁曲目视图时取消尚未触发的跟随任务。

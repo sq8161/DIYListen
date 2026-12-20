@@ -7,6 +7,8 @@ class LyricLine {
   final List<TimedPart> parts;
   final int? end;
   final bool estimated;
+  // 经过LRC全局校准的行可能早于零秒，不能用负数同时表示尚未打轴。
+  final bool timed;
   // 保留原始分段，便于区分重复副歌的行首时间和行内的逐字时间。
   LyricLine(
     this.start,
@@ -14,7 +16,8 @@ class LyricLine {
     this.parts = const [],
     this.end,
     this.estimated = false,
-  ]);
+    bool? hasTime,
+  ]) : timed = hasTime ?? start >= 0;
   // 返回当前已唱的字符比例。带行内标记的部分只在相邻标记间插值。
   double progress(int position, int next) {
     if (end != null) next = next.clamp(start, end!);
@@ -78,10 +81,19 @@ List<LyricLine> parseLrc(String source) {
     final inline = parts.take(parts.length - 1).any(containsWords);
     if (inline) {
       final text = parts.map(partText).join();
-      result.add(LyricLine(parts.first.start, text, parts));
+      result.add(LyricLine(parts.first.start, text, parts, null, false, true));
     } else {
       for (final part in parts)
-        result.add(LyricLine(part.start, parts.last.text.trim()));
+        result.add(
+          LyricLine(
+            part.start,
+            parts.last.text.trim(),
+            const [],
+            null,
+            false,
+            true,
+          ),
+        );
     }
   }
   // 额外属性用独立元数据保存。普通LRC播放器可跳过，延迟校准与逐字进度仍使用标准标签。
@@ -94,8 +106,9 @@ List<LyricLine> parseLrc(String source) {
       line.start,
       line.text,
       line.parts,
-      end > line.start ? end : null,
+      end > 0 && end - offset > line.start ? end - offset : null,
       tag[3] == '1',
+      true,
     );
   }
   result.sort(byStart);

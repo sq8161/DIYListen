@@ -2,6 +2,9 @@
 import 'dart:convert';
 import 'package:sqlite3/sqlite3.dart';
 
+// 播放校准按歌曲保存，桌面与手机共用相同的范围。
+const lyricDelayLimit = 60000;
+
 const lyricFonts = [
   'Microsoft YaHei UI',
   'SimHei',
@@ -145,7 +148,7 @@ class LyricStore {
   void setDelay(int id, int milliseconds) {
     db.execute('INSERT OR REPLACE INTO lyric_offsets VALUES(?,?)', [
       id,
-      milliseconds.clamp(-10000, 10000),
+      milliseconds.clamp(-lyricDelayLimit, lyricDelayLimit),
     ]);
   }
 }

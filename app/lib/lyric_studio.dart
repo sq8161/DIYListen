@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'lyric_timeline.dart';
+import 'lyric_shift.dart';
 import 'resource_search.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -296,7 +297,7 @@ class _StudioState extends State<LyricStudio> {
         anchor = null;
         loop = false;
         draft.replace(parsed, origin: origin);
-        message = parsed.any((l) => l.start < 0)
+        message = parsed.any((l) => !l.timed)
             ? '纯文本可自动对齐，也可以在每句起唱时按Enter'
             : '请试听核对版本和时间，确认后另存并绑定';
       });
@@ -494,6 +495,7 @@ class _StudioState extends State<LyricStudio> {
         line.text == text ? line.parts : [],
         line.end,
         false,
+        line.timed,
       );
       final copy = [...lines]..replaceRange(i, insert ? i : i + 1, [edited]);
       commitLines(
@@ -507,6 +509,28 @@ class _StudioState extends State<LyricStudio> {
     }
   }
 
+  // 弹窗内先校验全曲。一次提交写入一份草稿快照，撤销时同时还原逐字及结束时间。
+  Future<void> synchronizeSong() async {
+    final original = lines;
+    List<LyricLine>? shifted;
+    final amount = await showLyricShift(
+      context,
+      widget.song.title,
+      validate: (delta) {
+        try {
+          shifted = shiftSong(original, delta, length);
+          return null;
+        } on FormatException catch (error) {
+          return error.message;
+        }
+      },
+    );
+    if (!mounted || amount == null || busy || !identical(original, lines))
+      return;
+    commitLines(shifted!, index);
+    setState(() => message = '整首歌词已${offsetLabel(amount)}，可试听、撤销或另存并绑定');
+  }
+
   // 左右键只微调当前行，菜单支持输入精确的整段偏移量。
   Future<void> operation(String action) async {
     final (first, last) = range;
@@ -515,6 +539,10 @@ class _StudioState extends State<LyricStudio> {
       return;
     }
     if (lines.isEmpty) return;
+    if (action == 'all') {
+      await synchronizeSong();
+      return;
+    }
     if (action == 'delete') {
       commitLines([...lines]..removeRange(first, last + 1), first);
       return;
@@ -525,7 +553,14 @@ class _StudioState extends State<LyricStudio> {
       final text = lines.sublist(first, stop + 1).map((l) => l.text).join(' ');
       commitLines(
         [...lines]..replaceRange(first, stop + 1, [
-          LyricLine(lines[first].start, text, [], lines[stop].end),
+          LyricLine(
+            lines[first].start,
+            text,
+            [],
+            lines[stop].end,
+            false,
+            lines[first].timed,
+          ),
         ]),
         first,
       );
@@ -535,7 +570,14 @@ class _StudioState extends State<LyricStudio> {
       commitLines([
         for (final (j, line) in lines.indexed)
           if (j >= first && j <= last)
-            LyricLine(line.start, line.text, line.parts, line.end)
+            LyricLine(
+              line.start,
+              line.text,
+              line.parts,
+              line.end,
+              false,
+              line.timed,
+            )
           else
             line,
       ], first);
@@ -553,6 +595,7 @@ class _StudioState extends State<LyricStudio> {
             ],
             line.end,
             line.estimated,
+            line.timed,
           ),
       ], index);
       return;
@@ -561,7 +604,7 @@ class _StudioState extends State<LyricStudio> {
     final amount = await showDialog<int>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: Text(action == 'all' ? '整首偏移' : '第${first + 1}至${last + 1}句偏移'),
+        title: Text('第${first + 1}至${last + 1}句偏移'),
         content: TextField(
           controller: input,
           autofocus: true,
@@ -581,16 +624,7 @@ class _StudioState extends State<LyricStudio> {
     );
     if (!mounted || amount == null) return;
     try {
-      commitLines(
-        moveRange(
-          lines,
-          action == 'all' ? 0 : first,
-          action == 'all' ? lines.length - 1 : last,
-          amount,
-          length,
-        ),
-        index,
-      );
+      commitLines(moveRange(lines, first, last, amount, length), index);
     } on FormatException catch (error) {
       setState(() => message = error.message);
     }
@@ -858,6 +892,7 @@ class _StudioState extends State<LyricStudio> {
       anchor = null;
       loop = false;
       draft.history(back);
+      message = back ? '已撤销上一步修改' : '已重做上一步修改';
     });
     reveal();
   }
@@ -931,9 +966,7 @@ class _StudioState extends State<LyricStudio> {
   // 选中行为手动打点目标，播放高亮仅用于试听核验。
   Widget timeline() {
     final colors = Theme.of(context).colorScheme;
-    final active = lines.lastIndexWhere(
-      (l) => l.start >= 0 && l.start <= position,
-    );
+    final active = lines.lastIndexWhere((l) => l.timed && l.start <= position);
     if (lines.isEmpty)
       return FittedBox(
         fit: BoxFit.scaleDown,
@@ -992,10 +1025,12 @@ class _StudioState extends State<LyricStudio> {
                 SizedBox(
                   width: 94,
                   child: Text(
-                    lyricClock(line.start),
+                    line.timed && line.start < 0
+                        ? '−${lyricClock(-line.start)}'
+                        : lyricClock(line.start),
                     style: TextStyle(
                       fontSize: 13,
-                      color: line.start < 0 ? colors.outline : colors.primary,
+                      color: !line.timed ? colors.outline : colors.primary,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -1228,6 +1263,13 @@ class _StudioState extends State<LyricStudio> {
                                 fit: BoxFit.scaleDown,
                                 child: Row(
                                   children: [
+                                    FilledButton.tonalIcon(
+                                      onPressed: canEdit
+                                          ? synchronizeSong
+                                          : null,
+                                      icon: const Icon(Icons.sync_alt_rounded),
+                                      label: const Text('整首同步'),
+                                    ),
                                     PopupMenuButton<String>(
                                       enabled: !busy,
                                       onSelected: operation,

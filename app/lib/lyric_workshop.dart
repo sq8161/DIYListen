@@ -308,6 +308,7 @@ LyricLine shiftLyric(LyricLine line, int start) => LyricLine(
   ],
   line.end == null ? null : line.end! + start - line.start,
   line.estimated,
+  line.timed || start >= 0,
 );
 
 typedef DraftFrame = ({List<LyricLine> lines, int cursor, int? origin});
@@ -350,26 +351,37 @@ class LyricDraft {
   }
 }
 
+// 文件中的时间标签必须非负。统一加回最早一行所需的时间，并用一个offset抵消，避免反复另存造成漂移。
+int _leadIn(List<LyricLine> lines) => lines.fold<int>(
+  0,
+  (lead, line) => line.timed && -line.start > lead ? -line.start : lead,
+);
+
 // 既可用于文本编辑框也可用于落盘，不将未打轴的行伪装成零秒。
-String lyricText(List<LyricLine> lines, {bool enhanced = true}) => lines
-    .map((line) {
-      if (line.start < 0) return line.text;
-      final body = enhanced && line.parts.isNotEmpty
-          ? [
-              for (final (index, part) in line.parts.indexed)
-                '${index == 0 ? "" : "<${lyricClock(part.start)}>"}${part.text}',
-            ].join()
-          : line.text;
-      return '[${lyricClock(line.start)}]$body';
-    })
-    .join('\n');
+String lyricText(List<LyricLine> lines, {bool enhanced = true}) {
+  final lead = _leadIn(lines);
+  final body = lines
+      .map((line) {
+        if (!line.timed) return line.text;
+        final body = enhanced && line.parts.isNotEmpty
+            ? [
+                for (final (index, part) in line.parts.indexed)
+                  '${index == 0 ? "" : "<${lyricClock(part.start + lead)}>"}${part.text}',
+              ].join()
+            : line.text;
+        return '[${lyricClock(line.start + lead)}]$body';
+      })
+      .join('\n');
+  return lead == 0 ? body : '[offset:$lead]\n$body';
+}
 
 // 序列化前拒绝未完成、乱序或越界的时间，避免播放器跳错句。
 String exportLyrics(DraftFrame frame, int duration, {bool enhanced = true}) {
   if (frame.lines.isEmpty) throw const FormatException('请先选择或粘贴歌词');
-  int previous = -1;
+  final lead = _leadIn(frame.lines);
+  int previous = -lead - 1;
   for (final (index, line) in frame.lines.indexed) {
-    if (line.start < 0) throw FormatException('第${index + 1}行尚未打轴');
+    if (!line.timed) throw FormatException('第${index + 1}行尚未打轴');
     if (line.start <= previous) throw FormatException('第${index + 1}行与上一行时间冲突');
     previous = line.start;
     if (enhanced) {
@@ -392,7 +404,7 @@ String exportLyrics(DraftFrame frame, int duration, {bool enhanced = true}) {
   final extras = [
     for (final (i, line) in frame.lines.indexed)
       if (line.end != null || line.estimated)
-        '[dl:$i,${line.end ?? 0},${line.estimated ? 1 : 0}]\n',
+        '[dl:$i,${line.end == null ? 0 : line.end! + lead},${line.estimated ? 1 : 0}]\n',
   ].join();
   return '${extras}[by:DIYListen]\n${frame.origin == null
       ? ""
