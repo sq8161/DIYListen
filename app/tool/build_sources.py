@@ -22,6 +22,7 @@ def dependencies(project):
         if not re.fullmatch(r"[\w.-]+\.tar\.(gz|xz)", name):
             raise ValueError(name)
         yield name, "native/" + name, entry["sha256"]
+    yield "sqlite-amalgamation-3500400.zip", "native/sqlite-amalgamation-3500400.zip", "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032"
     # Windows的git archive可能输出CRLF，统一逻辑行后再核对版本与摘要。
     lock = project.read("app/pubspec.lock").decode().replace("\r\n", "\n")
     entries = re.findall(

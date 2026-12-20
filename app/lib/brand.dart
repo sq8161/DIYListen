@@ -1,5 +1,7 @@
 // 文件名：brand.dart。功能：绘制唱片与声波标志。用途：让Windows图标、启动页和侧栏共用同一套矢量图形。
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 
 class ListenMark extends CustomPainter {
   // 图形按逻辑边长缩放，避免在小图标上使用细文字。
@@ -24,6 +26,12 @@ class ListenMark extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
       ..strokeWidth = 8;
+    // 部分安卓图形驱动无法绘制带渐变的描边，手机端使用相同色系的实色图形。
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      ink
+        ..shader = null
+        ..color = const Color(0xff62edd3);
+    }
     canvas.drawArc(
       const Rect.fromLTWH(15, 15, 70, 70),
       -2.36,

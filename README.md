@@ -1,6 +1,6 @@
 # DIYListen
 
-DIYListen是一款面向Windows x64的本地音乐播放器。把音乐、歌词和封面放在同一个曲库目录，就可以按歌手或专辑浏览、编排播放队列、同步显示歌词，并把收藏、评分和听歌记录一起迁移到另一台电脑。
+DIYListen是一款支持Windows x64和安卓的本地音乐播放器。你可以在电脑上整理音乐、歌词、封面和歌单，再把整个曲库或选中的歌曲带到手机上离线播放。
 
 [下载最新版](https://github.com/sq8161/DIYListen/releases/latest) · [查看更新记录](https://github.com/sq8161/DIYListen/releases) · [反馈问题](https://github.com/sq8161/DIYListen/issues)
 
@@ -8,10 +8,22 @@ DIYListen是一款面向Windows x64的本地音乐播放器。把音乐、歌词
 
 | 下载方式 | 安装与启动 |
 | --- | --- |
+| 安卓APK | 在Android 7.0及以上设备上安装，首次打开后选择曲库根目录。支持arm64-v8a、armeabi-v7a和x86_64。 |
 | MSI安装包 | 安装到当前用户的`%LOCALAPPDATA%\DIYListen`。在开始菜单启动DIYListen，使用“DIYListen Library”快捷方式打开默认曲库目录。 |
 | ZIP便携包 | 将压缩包完整解压到可写目录，运行`Windows/diylisten.exe`。请保留同目录的DLL和`data/`。 |
 
-两个包均不含音乐和个人数据。当前Windows程序和安装包尚未进行代码签名。
+发布包不含音乐和个人数据。安卓APK使用项目专用证书签名。当前Windows程序和安装包尚未进行代码签名。
+
+### 在安卓手机上听歌
+
+1. 在Windows版的“设置中心”→“备份与恢复”导出整个曲库或选中的歌曲。也可以退出电脑版后直接复制曲库。请只导入自己信任的曲库。
+2. 将导出的文件夹放到手机的音乐目录中，例如`Music/DIYListen/`。在手机上点“选择并导入曲库”，选择包含`music/`的上一级目录。不要直接选择`music/`。如果只有音频，也可以先建立一个含`music/`的文件夹。
+3. 手机会只读复制音频、歌词、封面和可选的`DIYListen.sqlite3`，然后扫描副本。导入数据库可以带上歌曲信息、手动绑定、收藏、评分、歌单、智能库和单曲歌词偏移。复制需要额外的可用空间。
+4. 搜索歌曲、歌手或专辑，点击歌曲开始播放。点击底部迷你栏的封面打开播放页，左右滑动切换封面与歌词。拖动歌词后点右侧播放按钮确认跳转。返回桌面或锁屏后可用系统媒体控件操作。
+
+**手机端使用独立副本。**更新电脑端内容后需要重新导入。替换成功后，旧手机副本中的本地收藏及评分也会被替换，不会写回电脑。卸载会清除私有副本，请保留原曲库。支持的音频编码以设备系统解码能力为准。安卓端尚未提供双向同步、桌面悬浮歌词、音效面板和标签编辑。
+
+以下管理、制作及桌面控制功能以Windows版为准。
 
 ### 准备曲库
 
@@ -225,8 +237,20 @@ flutter test --concurrency=1
 
 生成的程序位于`app/build/windows/x64/runner/Release/`。构建后可使用原生播放测试。额外测试可加`--dart-define=CHECK_LOCAL_MUSIC=true`检查本地MP3和FLAC样本，或加`--dart-define=CHECK_NETWORK=true`验证GitHub版本查询。
 
-应用使用Flutter构建界面，SQLite保存曲库，media_kit和libmpv负责播放。主要代码在`app/lib/`，Windows宿主在`app/windows/runner/`，测试在`app/test/`。使用64位Python 3.12执行`python tool/build_msi.py DIYListen.msi`可生成MSI安装包，脚本不会覆盖已有文件。
+应用使用Flutter构建界面，SQLite保存曲库。Windows版使用media_kit和libmpv播放，安卓端使用系统MediaPlayer、前台服务和MediaSession。主要代码在`app/lib/`，Windows宿主在`app/windows/runner/`，测试在`app/test/`。使用64位Python 3.12执行`python tool/build_msi.py DIYListen.msi`可生成MSI安装包，脚本不会覆盖已有文件。
 
-要生成源码附件，请在独立缓存目录按`app/tool/native_sources.json`下载原生源码包，在其`pub/`子目录按锁文件保存来自pub.dev的`包名-版本.tar.gz`。从`app/`目录运行`python tool/build_sources.py <缓存目录> DIYListen-Sources.zip`。脚本读取Git当前提交并校验依赖摘要，不包含未提交的修改。
+### 构建安卓端
+
+安装Flutter、JDK 21、Android SDK 36、Build Tools 36和NDK 28.2.13676358，设置`ANDROID_HOME`。在`app/`中执行以下命令。首次运行脚本会下载并核验SQLite 3.50.4源码。离线时可以把完整源码包中的`native/sqlite-amalgamation-3500400.zip`作为脚本参数。
+
+```powershell
+flutter pub get
+python tool/build_android_sqlite.py
+flutter build apk --debug
+```
+
+发布构建需要自己的签名文件，密钥别名为`diylisten`。通过环境变量`DIYLISTEN_STORE`传入密钥库绝对路径，`DIYLISTEN_PASSWORD`传入密钥库和密钥共用的口令。执行`flutter build apk --release`后，从`build/app/outputs/flutter-apk/`获取APK。后续覆盖安装需要使用相同的签名。
+
+要生成源码附件，请将上述SQLite源码压缩包放入缓存根目录，再按`app/tool/native_sources.json`下载原生源码包，在其`pub/`子目录按锁文件保存来自pub.dev的`包名-版本.tar.gz`。从`app/`目录运行`python tool/build_sources.py <缓存目录> DIYListen-Sources.zip`。脚本读取Git当前提交并校验依赖摘要，不包含未提交的修改。
 
 </details>

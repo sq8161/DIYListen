@@ -1,6 +1,7 @@
-// 文件名：main.dart。功能：实现DIYListen的桌面曲库、属性编辑和歌词页面。用途：Windows首个可运行版本的界面入口。
+// 文件名：main.dart。功能：按系统选择手机或桌面曲库。用途：在不同宿主初始化对应的界面和播放服务。
 import 'dart:io';
-import 'package:flutter/foundation.dart' show compute;
+import 'mobile.dart';
+import 'package:flutter/foundation.dart' show compute, LicenseRegistry;
 import 'library_table.dart';
 import 'brand.dart';
 import 'spectrum.dart';
@@ -32,6 +33,11 @@ import 'smart_library.dart';
 // 在创建播放器之前初始化原生媒体后端，并定位独立音乐项目。
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) {
+    LicenseRegistry.addLicense(MobileApp.legal);
+    runApp(const MobileApp());
+    return;
+  }
   const PlaybackBackend().initialize();
   runApp(ListenApp(root: findRoot(args)));
 }

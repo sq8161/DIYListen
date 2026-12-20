@@ -2,6 +2,10 @@
 
 DIYListen的原创代码由sq8161于2026年按GPL-3.0-only发布。完整条款见[LICENSE](LICENSE)。以下组件由各自的权利人授权。原作者声明、许可及例外条款见[第三方许可文本](THIRD_PARTY_LICENSES.txt)。软件按原样提供，在适用法律允许的范围内不提供担保。
 
+## 安卓客户端
+
+安卓客户端使用Android系统的MediaPlayer和MediaSession播放本地音频。APK未打包Windows版的libmpv和FFmpeg。随包的SQLite由[SQLite 3.50.4单文件源码](https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip)编译，SQLite源码属于公有领域，构建脚本为`app/tool/build_android_sqlite.py`。安卓端点击“关于与许可”可以查看项目许可和Flutter依赖声明。APK的`assets/`目录还包含本声明、项目许可和第三方许可汇编。AndroidX及Kotlin随附许可见APK的`META-INF/`等目录。源码包内的原生依赖按平台使用。
+
 ## 查看许可与获取源码
 
 在“设置中心”→“关于与更新”可以查看Flutter依赖许可。Windows程序目录中的`data/flutter_assets/NOTICES.Z`是Flutter生成的Gzip许可汇编，包含引擎及其第三方代码的声明。

@@ -1,0 +1,4 @@
+<!-- 文件名：note.xml。功能：绘制唱片音柱。用途：通知栏单色小图标。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#ffffffff" android:pathData="M3,9h3v6h-3z M8,4h3v16h-3z M13,7h3v10h-3z M18,10h3v4h-3z"/>
+</vector>

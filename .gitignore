@@ -15,10 +15,16 @@
 !/app/tool/
 /app/tool/*
 !/app/tool/build_msi.py
+!/app/tool/build_android_sqlite.py
 !/app/tool/build_sources.py
 !/app/tool/native_sources.json
 !/app/tool/build_icon.dart
 !/app/windows/
+!/app/android/
+*.jks
+*.keystore
+*.p12
+*.properties.local
 
 # 构建系统还会在宿主工程中生成本地插件链接和临时文件。
 **/ephemeral/

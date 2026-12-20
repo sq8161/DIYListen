@@ -1,0 +1,5 @@
+<!-- 文件名：launch_background.xml。功能：设置启动背景。用途：加载曲库时保持深色界面。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/black" />
+    <item android:gravity="center" android:width="84dp" android:height="84dp" android:drawable="@drawable/listen" />
+</layer-list>
