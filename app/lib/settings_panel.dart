@@ -6,6 +6,7 @@ import 'database_backup.dart';
 import 'audio_panel.dart';
 import 'appearance_panel.dart';
 import 'desktop_settings.dart';
+import 'sync_desktop.dart';
 import 'playback.dart';
 import 'release_center.dart';
 import 'transfer_panel.dart';
@@ -371,6 +372,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         ('播放与歌词', Icons.graphic_eq, playback(context)),
         ('桌面集成', Icons.desktop_windows_outlined, integration()),
         ('快捷键', Icons.keyboard_outlined, keys(context)),
+        ('设备与同步', Icons.sync_rounded, DesktopSyncPanel(desktop)),
         ('备份与恢复', Icons.storage_rounded, database(context)),
         ('关于与更新', Icons.info_outline, const ReleaseCenter()),
       ];

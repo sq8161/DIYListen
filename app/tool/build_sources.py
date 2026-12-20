@@ -23,6 +23,12 @@ def dependencies(project):
             raise ValueError(name)
         yield name, "native/" + name, entry["sha256"]
     yield "sqlite-amalgamation-3500400.zip", "native/sqlite-amalgamation-3500400.zip", "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032"
+    # 二维码扫描组件与安卓构建使用同一组固定版本。
+    for archive, digest in (
+        ("core-3.5.3-sources.jar", "f983454400d73652ad5236413ba7eba48072e042982a84b10e1468506f4b28ae"),
+        ("zxing-android-embedded-4.3.0-sources.jar", "44b968f9b3a4eab3a463c36eac7a80fc5457695f55fc37a95e4975b7da2c3b54"),
+    ):
+        yield archive, "native/" + archive, digest
     # Windows的git archive可能输出CRLF，统一逻辑行后再核对版本与摘要。
     lock = project.read("app/pubspec.lock").decode().replace("\r\n", "\n")
     entries = re.findall(

@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'brand.dart';
 import 'desktop_settings.dart';
 
-const appVersion = '2.0.1';
+const appVersion = '2.1.0';
 
 // 只接受三段数字的正式标签，按数值比较，避免把次版本10排在9之前。
 bool isNewer(String candidate, String installed) {

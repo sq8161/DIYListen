@@ -10,6 +10,12 @@ val bundleLegal by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/legal"))
 }
 
+// 扫码在本地完成，依赖系统相机授权。
+dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.3")
+}
+
 android {
     ndkVersion = flutter.ndkVersion
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/legal").get().asFile)

@@ -21,6 +21,7 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService copier = Executors.newSingleThreadExecutor();
     private MethodChannel.Result picking;
     private File pending;
+    private MethodChannel.Result scanning;
 
     // 只暴露业务操作。文件读写在独立线程执行，播放不依赖页面是否仍存活。
     @Override public void configureFlutterEngine(FlutterEngine engine) {
@@ -47,6 +48,29 @@ public class MainActivity extends FlutterActivity {
                         while((count=input.read(bytes))!=-1) license.write(bytes,0,count);
                         reply.success(license.toString("UTF-8"));
                     }
+                    return;
+                case "scanPair":
+                    if(scanning != null) throw new IOException("正在扫码");
+                    new com.google.zxing.integration.android.IntentIntegrator(this)
+                        .setDesiredBarcodeFormats("QR_CODE").setOrientationLocked(false)
+                        .setBeepEnabled(false).setPrompt("扫描电脑端的配对二维码").initiateScan();
+                    scanning=reply;
+                    return;
+                case "deviceName":
+                    reply.success(android.os.Build.MODEL);
+                    return;
+                case "syncHome":
+                    reply.success(getFilesDir().getAbsolutePath());
+                    return;
+                case "space":
+                    reply.success(getFilesDir().getUsableSpace());
+                    return;
+                case "stage":
+                    if(pending!=null || picking!=null) throw new IOException("已有导入任务");
+                    File stage=new File(getFilesDir(),"library-"+UUID.randomUUID());
+                    if(!stage.mkdir()) throw new IOException("不能创建同步目录");
+                    pending=stage;
+                    reply.success(stage.getAbsolutePath());
                     return;
                 case "root":
                     File root = current();
@@ -93,6 +117,15 @@ public class MainActivity extends FlutterActivity {
     // 先复制到本次创建的独立目录。只有Dart层成功打开索引后才提交，取消选择保留原库。
     @Override protected void onActivityResult(int code,int result,Intent intent) {
         super.onActivityResult(code,result,intent);
+        if(scanning!=null) {
+            com.google.zxing.integration.android.IntentResult resultCode =
+                com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(code,result,intent);
+            if(resultCode!=null){
+                scanning.success(resultCode.getContents());
+                scanning=null;
+                return;
+            }
+        }
         if(code != CHOOSE || picking == null) return;
         Uri tree = intent == null ? null : intent.getData();
         if(result != Activity.RESULT_OK || tree == null) {

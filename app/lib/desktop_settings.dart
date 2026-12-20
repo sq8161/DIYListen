@@ -9,6 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'library_model.dart';
 import 'appearance.dart';
 import 'lyric_controller.dart';
+import 'sync_host.dart';
 
 const accents = [
   ('薄荷', Color(0xff64e4bf), Color(0xff007859)),
@@ -136,6 +137,12 @@ class DesktopSettings {
 enum WindowMode { normal, fullscreen, mini }
 
 class DesktopController extends ChangeNotifier {
+  SyncHost? sharing;
+  // 设备列表跟随主窗口，切换设置标签时传输继续。
+  void refreshDevices() {
+    if (!closed) notifyListeners();
+  }
+
   final LibraryModel model;
   final LyricController lyrics;
   static const channel = DesktopHost.controls;
@@ -403,6 +410,7 @@ class DesktopController extends ChangeNotifier {
   @override
   void dispose() {
     closed = true;
+    sharing?.close();
     model.removeListener(load);
     playback?.cancel();
     if (DesktopHost.available) {

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'brand.dart';
+import 'sync_mobile.dart';
+import 'sync_plan.dart';
 import 'catalog.dart';
 import 'collections.dart';
 import 'library_store.dart';
@@ -245,6 +247,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       final root = await _bridge.invokeMethod<String>(pick ? 'pick' : 'root');
       if (root == null || !mounted) return;
       setState(() => progress = '正在核对歌曲、歌词和封面');
+      if (!pick) await compute(recoverSync, root);
       final catalog = await compute(indexMobile, root);
       if (!mounted) return;
       next = PhoneLibrary(root, catalog);
@@ -266,6 +269,27 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
         setState(() => busy = false);
         watch();
       }
+    }
+  }
+
+  // 同步时原生服务仍可播放旧库。新索引能实际构造曲库后才切换目录。
+  Future<void> synchronize() async {
+    final applied = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => MobileSync(library?.root, (target) {
+          final index = LibraryStore(target);
+          try {
+            final check = PhoneLibrary(target, index.snapshot());
+            check.store.close();
+          } finally {
+            index.close();
+          }
+        }),
+      ),
+    );
+    if (mounted && applied == true) {
+      await load(false);
+      if (mounted && failure == null) message('曲库同步完成');
     }
   }
 
@@ -492,6 +516,11 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
               label: const Text('选择并导入曲库'),
             ),
           ),
+          OutlinedButton.icon(
+            onPressed: synchronize,
+            icon: const Icon(Icons.sync),
+            label: const Text('局域网同步'),
+          ),
           TextButton(onPressed: licenses, child: const Text('关于与许可')),
         ],
       ),
@@ -549,6 +578,11 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: '局域网同步',
+                    onPressed: synchronize,
+                    icon: const Icon(Icons.sync),
                   ),
                   IconButton(
                     tooltip: '导入曲库',
