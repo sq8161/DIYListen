@@ -28,6 +28,46 @@ public class PlaybackService extends Service {
     private final AudioAttributes attributes=new AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
 
+    private static boolean visible;
+    private final Handler clock=new Handler(Looper.getMainLooper());
+    private final Runnable advance=this::tickLyrics;
+    private BackgroundLyrics overlay;
+    private TreeMap<Long,String> captions=new TreeMap<>();
+    private String currentLine="";
+
+    // 由Activity可见性驱动，无需后台Flutter定时器。返回前台立即移除浮层。
+    static void visibility(boolean shown){
+        visible=shown;
+        if(active!=null) active.tickLyrics();
+    }
+
+    // 同步当前队列的歌词偏移，循环播放和后台切回该曲时仍然有效。
+    static void adjust(int id,int delay){
+        for(Map<String,Object> item:queue){
+            if(((Number)item.get("id")).intValue()==id) item.put("delay",delay);
+        }
+        if(active!=null) active.tickLyrics();
+    }
+
+    // 从真实进度定位当前行，暂停、切歌或回到前台时恢复原媒体信息，仅换行时重发通知。
+    private void tickLyrics(){
+        clock.removeCallbacks(advance);
+        boolean running=active==this && ready && wanted && !visible && !queue.isEmpty() && !captions.isEmpty();
+        String line="";
+        if(running){
+            long position=player.getCurrentPosition()-((Number)queue.get(index).get("delay")).longValue();
+            Map.Entry<Long,String> row=captions.floorEntry(position);
+            if(row!=null) line=row.getValue();
+            Long next=captions.higherKey(position);
+            clock.postDelayed(advance,next==null?1000:Math.max(30,Math.min(1000,next-position)));
+        }
+        overlay.display(line,running && getSharedPreferences("lyrics",0).getBoolean("overlay",false));
+        if(!line.equals(currentLine)){
+            currentLine=line;
+            update(true);
+        }
+    }
+
     // 队列只在同一进程主线程交换，避免数千首歌曲进入Binder而超过系统消息限制。
     static void start(Context context,File folder,List<Map<String,Object>> tracks,int at) {
         if(folder==null || tracks==null || at<0 || at>=tracks.size()) throw new IllegalArgumentException("播放列表已失效");
@@ -103,6 +143,7 @@ public class PlaybackService extends Service {
     // 注册系统会话供锁屏和蓝牙设备使用，无需启动新的Flutter页面。
     @Override public void onCreate(){
         super.onCreate();
+        overlay=new BackgroundLyrics(this);
         active=this;
         audio=getSystemService(AudioManager.class);
         if(Build.VERSION.SDK_INT>=26){
@@ -168,15 +209,22 @@ public class PlaybackService extends Service {
                 if(candidate!=player) return;
                 ready=true;
                 if(wanted) play();
+                tickLyrics();
                 update(true);
             });
-            next.setOnSeekCompleteListener(candidate->{if(candidate==player && ready) update(false);});
+            next.setOnSeekCompleteListener(candidate->{if(candidate==player && ready) {update(false);tickLyrics();}});
             next.setOnCompletionListener(candidate->{if(candidate==player && wanted) move(1);});
             next.setOnErrorListener((candidate,what,extra)->{
                 if(candidate==player) failed();
                 return true;
             });
             next.prepareAsync();
+            // 切歌时旧线程可能稍后才完成，以播放器实例隔离过期结果。
+            File folder=root;
+            new Thread(()->{
+                TreeMap<Long,String> result=BackgroundLyrics.read(folder,(String)song.get("lyric"));
+                clock.post(()->{if(next==player){captions=result;tickLyrics();}});
+            }).start();
             String art=(String)song.get("cover");
             if(art!=null){
                 File picture=new File(root,art);
@@ -213,7 +261,7 @@ public class PlaybackService extends Service {
         update(false);
         int result=Build.VERSION.SDK_INT>=26?audio.requestAudioFocus(focus):
             audio.requestAudioFocus(listener,AudioManager.STREAM_MUSIC,AudioManager.AUDIOFOCUS_GAIN);
-        if(result==AudioManager.AUDIOFOCUS_REQUEST_GRANTED) player.start();
+        if(result==AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {player.start(); tickLyrics();}
         else { wanted=false; error="当前无法获得音频焦点"; }
         update(false);
     }
@@ -224,6 +272,7 @@ public class PlaybackService extends Service {
         resume=temporary;
         if(ready && player.isPlaying()) player.pause();
         if(!temporary) abandon();
+        tickLyrics();
         update(false);
     }
 
@@ -244,10 +293,15 @@ public class PlaybackService extends Service {
         if(queue.isEmpty() || active!=this) return;
         Map<String,Object> song=queue.get(index);
         String title=(String)song.get("title"), artist=(String)song.get("artist");
+        String detail=currentLine.isEmpty()?artist:currentLine;
         if(metadata){
             MediaMetadata.Builder info=new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE,title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST,artist)
+                // 部分系统媒体面板只读取歌手字段。后台保留歌手前缀并附上歌词，暂停和返回时恢复。
+                .putString(MediaMetadata.METADATA_KEY_ARTIST,currentLine.isEmpty()?artist:
+                    (artist.isEmpty()?currentLine:artist+" · "+currentLine))
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,title)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,detail)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM,(String)song.get("album"))
                 .putLong(MediaMetadata.METADATA_KEY_DURATION,ready?player.getDuration():0);
             if(cover!=null) info.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,cover);
@@ -263,7 +317,7 @@ public class PlaybackService extends Service {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE);
         session.setSessionActivity(page);
         Notification.Builder note=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
-        note.setContentTitle(title).setContentText(artist).setSmallIcon(R.drawable.note)
+        note.setContentTitle(title).setContentText(detail).setSmallIcon(R.drawable.note)
             .setContentIntent(page).setDeleteIntent(action("stop")).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC).setShowWhen(false).setOngoing(wanted)
             .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2))
@@ -280,6 +334,10 @@ public class PlaybackService extends Service {
 
     // 先断开旧实例的身份，防止异步封面或解码结束回调污染下一曲。
     private void releasePlayer(){
+        clock.removeCallbacks(advance);
+        overlay.hide();
+        captions.clear();
+        currentLine="";
         ready=false;
         if(player!=null){player.release();player=null;}
     }

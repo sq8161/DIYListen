@@ -1,5 +1,7 @@
 // 文件名：sync_test.dart。功能：验证真实HTTPS配对与同步副本。用途：防止升级覆盖手机数据、误删及中断重传回归。
 import 'dart:io';
+import 'package:diylisten/mobile.dart';
+import 'package:diylisten/smart_library.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:diylisten/library_store.dart';
 import 'package:diylisten/sync_host.dart';
@@ -39,6 +41,16 @@ Future<void> roundTrip() async {
   local.rate(id, 5);
   local.db.execute('INSERT INTO favorites VALUES(?,123)', [id]);
   local.db.execute('INSERT INTO lyric_offsets VALUES(?,-350)', [id]);
+  // 自建列表与电脑歌单同名时也保持独立，首轮同步及歌曲改名后都按手机编号查找。
+  final lists = PhoneLists(local);
+  lists.save(PhoneList('手选', [id], []));
+  lists.save(
+    const PhoneList('高分收藏', [], [
+      Criterion(Field.rating, Comparison.atLeast, '4'),
+      Criterion(Field.favorite, Comparison.equal, 'yes'),
+    ]),
+  );
+  expect(() => lists.save(PhoneList('手选', [id], [])), throwsStateError);
   local.close();
   final host = SyncHost(source.path, folder('credentials'), () async {
     await scanIndex((root: source.path, targets: <String>{}));
@@ -85,6 +97,26 @@ Future<void> roundTrip() async {
     -350,
   );
   check.close();
+  final mobile = PhoneLibrary(two.path, await indexMobile(two.path));
+  try {
+    expect(mobile.group(2).single.id, id);
+    expect(mobile.group(3).single.id, id);
+    mobile.collections.like([id], false);
+    expect(mobile.group(2), isEmpty);
+    expect(mobile.group(3).single.id, id);
+    mobile.collections.like([id], true);
+    expect(
+      mobile.local.save(
+        PhoneList('手选改名', [id], [], id: mobile.local.entries.last.id),
+      ),
+      3,
+    );
+    mobile.local.remove(mobile.local.entries.last);
+    expect(PhoneLists(mobile.store).entries.single.name, '高分收藏');
+    expect(mobile.catalog.tracks.single.id, id);
+  } finally {
+    mobile.store.close();
+  }
   words.deleteSync();
   final removed = SyncPlan(await client.manifest(), two.path)..compare();
   final deletion = removed.changes.singleWhere(

@@ -1,5 +1,7 @@
 // 文件名：mobile.dart。功能：管理安卓曲库导入、触控浏览和全屏播放。用途：复用桌面索引、歌词和绑定逻辑，播放时钟由系统服务持有。
 import 'dart:async';
+import 'dart:convert';
+import 'lyric_painter.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +19,8 @@ import 'lyrics.dart';
 import 'playback_store.dart';
 import 'project_storage.dart';
 import 'smart_library.dart';
+
+part 'mobile_playlists.dart';
 
 const _bridge = MethodChannel('diylisten/mobile');
 const _mint = Color(0xff6aebcf);
@@ -41,6 +45,7 @@ Map<String, Object?> mobileItem(Track song, Catalog library) => {
   'title': song.title,
   'artist': song.artist,
   'album': song.album,
+  'lyric': song.lyric(library.lyrics).file,
   'cover': song.cover(library.covers).file,
 };
 
@@ -68,6 +73,7 @@ class PhoneLibrary {
   final String root;
   final Catalog catalog;
   final LibraryStore store;
+  late final PhoneLists local;
   late final Collections collections;
   late final Map<int, Track> songs;
   late final List<SmartLibrary> rules;
@@ -77,6 +83,7 @@ class PhoneLibrary {
   PhoneLibrary(this.root, this.catalog) : store = LibraryStore(root) {
     try {
       collections = Collections(store.db);
+      local = PhoneLists(store);
       songs = {for (final song in catalog.tracks) song.id: song};
       rules = store.libraries();
       context = RuleContext(
@@ -97,7 +104,9 @@ class PhoneLibrary {
       return catalog.tracks
           .where((song) => collections.favorites.containsKey(song.id))
           .toList();
-    final index = selected - 2;
+    if (selected < 2 + local.entries.length)
+      return local.entries[selected - 2].resolve(songs, context);
+    final index = selected - 2 - local.entries.length;
     if (index < collections.lists.length)
       return collections.lists.values
           .elementAt(index)
@@ -201,6 +210,53 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     timer = Timer.periodic(const Duration(milliseconds: 200), (_) => sync());
   }
 
+  // 使用当前搜索词初始化手选列表，保存后清除全局搜索以显示完整歌单。
+  Future<void> editList([PhoneList? item]) async {
+    final project = library!;
+    final result = await Navigator.push<int>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _PlaylistEditor(project, item, search.text),
+      ),
+    );
+    if (!mounted || result == null || project != library) return;
+    search.clear();
+    setState(() => selected = result);
+  }
+
+  // 系统单独管理悬浮权限，用户关闭顶部歌词条后仍可通过媒体通知查看当前行。
+  Future<void> backgroundLyrics() async {
+    try {
+      final enabled =
+          await _bridge.invokeMethod<bool>('overlayStatus') ?? false;
+      if (!mounted) return;
+      final change = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('后台顶部歌词'),
+          content: Text(
+            enabled
+                ? '后台播放时，歌词显示在状态栏下方。关闭后仅保留媒体通知歌词。'
+                : '开启后，后台播放时会在其他应用顶部显示当前歌词。请在系统设置中允许DIYListen显示在其他应用上层。无需授权也可以查看媒体通知歌词。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(enabled ? '关闭' : '开启'),
+            ),
+          ],
+        ),
+      );
+      if (change == true) await _bridge.invokeMethod<void>('overlay', !enabled);
+    } on PlatformException {
+      if (mounted) message('请在系统设置中管理悬浮窗权限');
+    }
+  }
+
   // 正在播放的歌曲、文件绑定和校准必须来自同一份曲库。
   Future<void> sync() async {
     final project = library;
@@ -301,7 +357,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
               builder: (context) => AlertDialog(
                 title: const Text('替换手机曲库？'),
                 content: const Text(
-                  '新曲库导入成功后，将停止播放并移除旧的应用内副本。手机上修改的收藏和评分会丢失。原始文件夹保持不变。',
+                  '新曲库导入成功后，将停止播放并移除旧的应用内副本。手机自建歌单、收藏和评分会丢失。原始文件夹保持不变。',
                 ),
                 actions: [
                   TextButton(
@@ -342,6 +398,10 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
       LyricStore(project.store.db).setDelay(song.id, result);
       delay = result;
       redraw();
+      await _bridge.invokeMethod<void>('delay', {
+        'id': song.id,
+        'delay': result,
+      });
     } catch (_) {
       message('歌词同步保存失败，请重试');
     }
@@ -350,9 +410,21 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
   // 用户点播后拍下浏览顺序，列表后续筛选和导航不会更换队列。
   Future<void> play(List<Track> songs, int index) async {
     try {
+      final offsets = {
+        for (final row in library!.store.db.select(
+          'SELECT track_id,delay_ms FROM lyric_offsets',
+        ))
+          row['track_id']: row['delay_ms'],
+      };
       await _bridge.invokeMethod<void>('play', {
         'index': index,
-        'queue': [for (final song in songs) mobileItem(song, library!.catalog)],
+        'queue': [
+          for (final song in songs)
+            {
+              ...mobileItem(song, library!.catalog),
+              'delay': offsets[song.id] ?? 0,
+            },
+        ],
       });
     } catch (error) {
       if (mounted) message('启动播放失败：$error');
@@ -557,6 +629,7 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
     final labels = [
       '全部歌曲',
       '我喜欢的',
+      for (final item in project.local.entries) item.name,
       for (final list in project.collections.lists.values) list.name,
       for (final rule in project.rules) rule.name,
     ];
@@ -622,24 +695,44 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
             ),
             SizedBox(
               height: 66,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                itemCount: labels.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, index) => Center(
-                  child: ChoiceChip(
-                    label: Text(labels[index]),
-                    selected: selected == index,
-                    showCheckmark: false,
-                    selectedColor: _mint,
-                    labelStyle: TextStyle(
-                      color: selected == index ? _ink : Colors.white70,
-                      fontWeight: FontWeight.w600,
+              child: Row(
+                children: [
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      itemCount: labels.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (_, index) => Center(
+                        child: GestureDetector(
+                          onLongPress:
+                              index >= 2 &&
+                                  index < project.local.entries.length + 2
+                              ? () => editList(project.local.entries[index - 2])
+                              : null,
+                          child: ChoiceChip(
+                            label: Text(labels[index]),
+                            selected: selected == index,
+                            showCheckmark: false,
+                            selectedColor: _mint,
+                            labelStyle: TextStyle(
+                              color: selected == index ? _ink : Colors.white70,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            onSelected: (_) => setState(() => selected = index),
+                          ),
+                        ),
+                      ),
                     ),
-                    onSelected: (_) => setState(() => selected = index),
                   ),
-                ),
+                  IconButton(
+                    tooltip: '新建歌单',
+                    onPressed: () => editList(),
+                    icon: const Icon(Icons.add_circle_outline, color: _mint),
+                  ),
+                  const SizedBox(width: 8),
+                ],
               ),
             ),
             Padding(
@@ -650,6 +743,14 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                     '${songs.length}首歌曲',
                     style: const TextStyle(color: Colors.white60),
                   ),
+                  if (selected >= 2 &&
+                      selected < project.local.entries.length + 2)
+                    IconButton(
+                      tooltip: '编辑歌单',
+                      onPressed: () =>
+                          editList(project.local.entries[selected - 2]),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                    ),
                   const Spacer(),
                   TextButton.icon(
                     onPressed: songs.isEmpty ? null : () => play(songs, 0),
@@ -805,6 +906,11 @@ class _HomeState extends State<_Home> with WidgetsBindingObserver {
                           style: TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '后台顶部歌词',
+                      onPressed: backgroundLyrics,
+                      icon: const Icon(Icons.subtitles_outlined),
                     ),
                     if (lines.isNotEmpty)
                       IconButton(
@@ -1041,11 +1147,6 @@ class _NowPagesState extends State<_NowPages> {
                           itemBuilder: (_, i) {
                             final text = lines[i].text;
                             final active = i == frame.index;
-                            final split = active
-                                ? (text.runes.length * frame.progress)
-                                      .floor()
-                                      .clamp(0, text.runes.length)
-                                : 0;
                             return Row(
                               children: [
                                 const SizedBox(width: 48),
@@ -1054,39 +1155,25 @@ class _NowPagesState extends State<_NowPages> {
                                     behavior: HitTestBehavior.opaque,
                                     onTap: () => selectLine(i),
                                     child: Center(
-                                      child: Text.rich(
-                                        TextSpan(
-                                          children: [
-                                            TextSpan(
-                                              text: String.fromCharCodes(
-                                                text.runes.take(split),
-                                              ),
-                                              style: const TextStyle(
-                                                color: _mint,
+                                      child: active
+                                          ? _FlowLine(
+                                              lines,
+                                              i,
+                                              tick,
+                                              widget.delay,
+                                            )
+                                          : Text(
+                                              text,
+                                              textAlign: TextAlign.center,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 17,
+                                                color: i == preview
+                                                    ? _mint
+                                                    : Colors.white54,
                                               ),
                                             ),
-                                            TextSpan(
-                                              text: String.fromCharCodes(
-                                                text.runes.skip(split),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        textAlign: TextAlign.center,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: active ? 20 : 17,
-                                          fontWeight: active
-                                              ? FontWeight.bold
-                                              : FontWeight.normal,
-                                          color: i == preview
-                                              ? _mint
-                                              : active
-                                              ? Colors.white
-                                              : Colors.white54,
-                                        ),
-                                      ),
                                     ),
                                   ),
                                 ),
@@ -1145,6 +1232,80 @@ class _NowPagesState extends State<_NowPages> {
         ],
       );
     },
+  );
+}
+
+// 仅当前行逐帧刷新，播放进度仍由媒体服务提供。暂停及跳转时立即重置插值。
+class _FlowLine extends StatefulWidget {
+  final List<LyricLine> lines;
+  final int index, delay;
+  final _Clock tick;
+  // 同一媒体时钟下的歌词、校准与行号必须同时更新。
+  const _FlowLine(this.lines, this.index, this.tick, this.delay);
+  // 让动画生命周期跟随当前可见歌词行。
+  @override
+  State<_FlowLine> createState() => _FlowLineState();
+}
+
+class _FlowLineState extends State<_FlowLine>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController elapsed = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 300),
+  );
+  final style = LyricSettings()..font = '';
+  // 首次进入时以真实播放位置开始，超过一次轮询加容差就停止外推。
+  @override
+  void initState() {
+    super.initState();
+    if (widget.tick.playing) elapsed.forward();
+  }
+
+  // 仅在收到新读数时校正，避免父页面重绘导致进度回退。
+  @override
+  void didUpdateWidget(_FlowLine oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tick != oldWidget.tick || widget.lines != oldWidget.lines) {
+      elapsed.reset();
+      if (widget.tick.playing) elapsed.forward();
+    }
+  }
+
+  // 切行时停止不再可见的动画。
+  @override
+  void dispose() {
+    elapsed.dispose();
+    super.dispose();
+  }
+
+  // 以桌面画笔按字形实际宽度裁切，保留增强歌词的行内时间点。
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: widget.lines[widget.index].text,
+    child: RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: elapsed,
+        builder: (_, child) {
+          final tick = widget.tick;
+          final frame = lyricFrame(
+            widget.lines,
+            tick.position + (elapsed.value * 300).round(),
+            widget.delay,
+            durationMs: tick.duration,
+          );
+          return CustomPaint(
+            size: const Size(double.infinity, 56),
+            painter: LyricPainter(
+              widget.lines[widget.index].text,
+              frame.index == widget.index ? frame.progress : 1,
+              style,
+              20,
+              active: _mint,
+            ),
+          );
+        },
+      ),
+    ),
   );
 }
 

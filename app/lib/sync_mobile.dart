@@ -396,7 +396,7 @@ class _MobileSyncState extends State<MobileSync> {
           contentPadding: EdgeInsets.zero,
           value: selection.updateLists,
           onChanged: (value) => setState(() => selection.updateLists = value),
-          title: const Text('用电脑歌单和智能库替换手机列表'),
+          title: const Text('更新电脑歌单和智能库，保留手机自建歌单'),
         ),
         const Text('切换曲库时会停止播放。同步期间请保持应用在前台。'),
         const SizedBox(height: 14),

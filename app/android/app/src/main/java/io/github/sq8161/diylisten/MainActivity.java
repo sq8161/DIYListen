@@ -23,6 +23,18 @@ public class MainActivity extends FlutterActivity {
     private File pending;
     private MethodChannel.Result scanning;
 
+    // 页面重新可见时，隐藏顶部歌词条并恢复普通通知。
+    @Override protected void onStart(){
+        super.onStart();
+        PlaybackService.visibility(true);
+    }
+
+    // 完全离开应用后才显示，避免与前台的流式歌词叠加。
+    @Override protected void onStop(){
+        PlaybackService.visibility(false);
+        super.onStop();
+    }
+
     // 只暴露业务操作。文件读写在独立线程执行，播放不依赖页面是否仍存活。
     @Override public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
@@ -40,6 +52,21 @@ public class MainActivity extends FlutterActivity {
     private void dispatch(MethodCall call, MethodChannel.Result reply) {
         try {
             switch(call.method) {
+                case "overlayStatus":
+                    reply.success(getSharedPreferences("lyrics",0).getBoolean("overlay",false)
+                        && android.provider.Settings.canDrawOverlays(this));
+                    return;
+                case "overlay":
+                    boolean enable=Boolean.TRUE.equals(call.arguments);
+                    getSharedPreferences("lyrics",0).edit().putBoolean("overlay",enable).apply();
+                    if(enable && !android.provider.Settings.canDrawOverlays(this)){
+                        startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:"+getPackageName())));
+                    }
+                    break;
+                case "delay":
+                    PlaybackService.adjust(call.argument("id"),call.argument("delay"));
+                    break;
                 case "license":
                     try(InputStream input=getAssets().open("LICENSE");
                         ByteArrayOutputStream license=new ByteArrayOutputStream()){
